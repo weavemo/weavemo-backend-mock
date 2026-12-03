@@ -113,8 +113,9 @@ def journey_public_state(db, user_id, now=None):
     departure_required = (distance < 18 and allowed <= gate_at_checkpoint * 3 and
                           (row['region'] - 1) * 5 + gate_at_checkpoint - 1 in
                           {(p['region'] - 1) * 5 + p['gate'] - 1 for p in completed})
-    return {'departureRequired': departure_required, 'region': row['region'], 'distance': distance,
-            'progress': round(distance / 18.0, 6), 'arrived': distance >= 18,
+    arrival = db.rpc('adventure_arrival_v1', {'p_user_id': user_id, 'p_action': 'read'}).execute().data
+    return {'arrival': arrival, 'departureRequired': departure_required, 'region': row['region'], 'distance': distance,
+            'progress': round(distance / 18.0, 6), 'arrived': bool(arrival and arrival.get('ready')), 
             'startedAt': row['started_at'],
             'completedGates': sorted((p['region'] - 1) * 5 + p['gate'] - 1 for p in completed)}
 
@@ -269,3 +270,22 @@ def depart_gate(body: GateDeparture, db=Depends(get_supabase), user=Depends(get_
 def next_region(body: RegionAdvance, db=Depends(get_supabase), user=Depends(get_current_user)):
     # One journey ends at its own destination; never advance to another region.
     raise HTTPException(status_code=409, detail='Journey ends at its destination; next-region is disabled')
+
+
+class ArrivalChoice(BaseModel):
+    action: Literal['settle', 'continue']
+
+
+@router.post('/arrival/choice')
+def arrival_choice(body: ArrivalChoice, db=Depends(get_supabase), user=Depends(get_current_user)):
+    user_id = int(user['user_id'])
+    try:
+        result = db.rpc('adventure_arrival_v1', {
+            'p_user_id': user_id, 'p_action': body.action,
+        }).execute().data
+    except Exception as exc:
+        # Avoid leaking database internals to the client.
+        raise HTTPException(status_code=409, detail='Arrival action unavailable') from exc
+    if result is None:
+        raise HTTPException(status_code=409, detail='Five verified gates required')
+    return journey_public_state(db, user_id)
