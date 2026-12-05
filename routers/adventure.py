@@ -4,7 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from fastapi import APIRouter, Depends, HTTPException
 from db.database import get_supabase
 from dependencies.auth import get_current_user
-from services.adventure_engine import advance, utc_now, parse_time
+from services.adventure_engine import settle_daily, utc_now, parse_time
 from services.adventure_puzzle import run_puzzle
 
 router = APIRouter()
@@ -32,68 +32,109 @@ def direction_for(valence):
 
 
 def settle_journey(db, user_id, now=None):
-    """Persist travel only up to the next unsolved checkpoint.
+    """Settle complete travel days without resetting the departure clock."""
+    now = parse_time(now or utc_now())
 
-    The timestamp is rebased when a checkpoint is reached so that time spent
-    reading a letter or solving a puzzle never becomes retroactive travel.
-    """
-    now = now or utc_now()
     for _ in range(3):
         row = current_journey(db, user_id)
         if not row:
             return None
+
         region = int(row['region'])
-        progress = (db.table('adventure_puzzle_progress').select('gate,status,verified_at')
-                    .eq('user_id', user_id).eq('region', region).execute()).data or []
-        done = {int(item['gate']) for item in progress if item['status'] == 'completed' and item['verified_at']}
-        next_gate = next((gate for gate in range(1, 6) if gate not in done), None)
-        # A cleared gate does not automatically authorize the next leg.
-        # Existing users retain their already-reached distance via migration.
-        permission = (db.table('adventure_travel_permissions').select('allowed_distance')
-                      .eq('user_id', user_id).eq('region', region).limit(1).execute()).data
+
+        progress = (
+            db.table('adventure_puzzle_progress')
+            .select('gate,status,verified_at')
+            .eq('user_id', user_id)
+            .eq('region', region)
+            .execute()
+        ).data or []
+
+        done = {
+            int(item['gate']) for item in progress
+            if item['status'] == 'completed' and item['verified_at']
+        }
+
+        next_gate = next(
+            (gate for gate in range(1, 6) if gate not in done),
+            None
+        )
+
+        permission = (
+            db.table('adventure_travel_permissions')
+            .select('allowed_distance')
+            .eq('user_id', user_id)
+            .eq('region', region)
+            .limit(1)
+            .execute()
+        ).data or []
+
         allowed = float(permission[0]['allowed_distance']) if permission else 3.0
         ceiling = min(float(next_gate * 3 if next_gate else 18), allowed)
-        distance = min(float(row['distance']), ceiling)
-        cursor = parse_time(row['updated_at'])
+
+        distance = float(row['distance'])
+        original_cursor = row.get('travel_cursor_at')
+
+        cursor = parse_time(
+            original_cursor or row['updated_at']
+        )
+
         energy = row['energy']
         last_mood_id = row['last_mood_id']
-        if distance < ceiling and cursor < now:
-            changes = (db.table('moods').select('id,energy,recorded_at')
-                       .eq('user_id', user_id).gt('recorded_at', cursor.isoformat())
-                       .lte('recorded_at', now.isoformat())
-                       .order('recorded_at').order('id').execute()).data or []
-            for change in changes:
-                change_time = parse_time(change['recorded_at'])
-                if change_time < cursor:
-                    continue
-                distance = min(ceiling, advance(distance, energy, cursor, change_time))
-                cursor = change_time
-                energy = change['energy']
-                last_mood_id = change['id']
-                if distance >= ceiling:
-                    break
-            if distance < ceiling:
-                distance = min(ceiling, advance(distance, energy, cursor, now))
-        # Once a checkpoint is reached, rebase the clock and freeze there.
-        # Keep the latest energy ready for travel after puzzle completion.
+
+        if cursor > now:
+            return row
+
+        if distance < ceiling:
+            changes = (
+                db.table('moods')
+                .select('id,energy,recorded_at')
+                .eq('user_id', user_id)
+                .gt('recorded_at', cursor.isoformat())
+                .lte('recorded_at', now.isoformat())
+                .order('recorded_at')
+                .order('id')
+                .execute()
+            ).data or []
+
+            distance, energy, last_mood_id, cursor = settle_daily(
+                distance, energy, last_mood_id,
+                cursor, now, ceiling, changes
+            )
+
         if distance >= ceiling:
             mood = latest_mood(db, user_id)
             if mood:
                 energy = mood['energy']
                 last_mood_id = mood['id']
-        if cursor > now:
+
+        if (
+            original_cursor
+            and parse_time(original_cursor) == cursor
+            and abs(distance - float(row['distance'])) < 1e-9
+            and str(energy) == str(row['energy'])
+            and str(last_mood_id) == str(row['last_mood_id'])
+        ):
             return row
-        if (abs(distance - float(row['distance'])) < 1e-9
-                and str(energy) == str(row['energy'])
-                and str(last_mood_id) == str(row['last_mood_id'])
-                and cursor >= now):
-            return row
-        updated = (db.table('adventure_journeys').update({
-            'distance': distance, 'energy': energy,
-            'last_mood_id': last_mood_id, 'updated_at': now.isoformat(),
-        }).eq('user_id', user_id).eq('updated_at', row['updated_at']).execute())
+
+        updated = (
+            db.table('adventure_journeys')
+            .update({
+                'distance': distance,
+                'energy': energy,
+                'last_mood_id': last_mood_id,
+                'travel_cursor_at': cursor.isoformat(),
+                'updated_at': now.isoformat(),
+            })
+            .eq('user_id', user_id)
+            .eq('region', region)
+            .eq('updated_at', row['updated_at'])
+            .execute()
+        )
+
         if updated.data:
             return updated.data[0]
+
     return current_journey(db, user_id)
 
 
@@ -280,7 +321,7 @@ class ArrivalChoice(BaseModel):
 def arrival_choice(body: ArrivalChoice, db=Depends(get_supabase), user=Depends(get_current_user)):
     user_id = int(user['user_id'])
     try:
-        result = db.rpc('adventure_arrival_v1', {
+        result = db.rpc('adventure_arrival_decide_v1', {
             'p_user_id': user_id, 'p_action': body.action,
         }).execute().data
     except Exception as exc:

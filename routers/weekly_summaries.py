@@ -95,3 +95,62 @@ def get_weekly_summary(
         .execute()
     )
     return _visible_weekly_summary((res2.data or [payload])[0], is_premium)
+
+# Individual mood records for a selected weekly report.
+@router.get("/weekly-summaries/mood-points")
+def get_weekly_mood_points(
+    week_start: str = Query(...),
+    current_user=Depends(get_current_user),
+):
+    from datetime import date, datetime, time, timedelta
+    from fastapi import HTTPException
+
+    if current_user.get("plan") != "premium":
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "SUBSCRIPTION_REQUIRED",
+                "feature": "weekly_mood_points",
+            },
+        )
+
+    try:
+        start_date = date.fromisoformat(week_start)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid week_start")
+
+    if start_date.weekday() != 0:
+        raise HTTPException(
+            status_code=422,
+            detail="week_start must be Monday",
+        )
+
+    # Match the existing weekly summary's UTC boundaries.
+    start = datetime.combine(start_date, time.min)
+    end = start + timedelta(days=7)
+
+    supabase = get_supabase()
+    user_id = current_user["user_id"]
+
+    response = (
+        supabase.table("moods")
+        .select("date, recorded_at, main_valence, energy")
+        .eq("user_id", user_id)
+        .gte("recorded_at", start.isoformat())
+        .lt("recorded_at", end.isoformat())
+        .order("recorded_at", desc=False)
+        .execute()
+    )
+
+    return {
+        "week_start": week_start,
+        "points": [
+            {
+                "date": row.get("date"),
+                "recordedAt": row.get("recorded_at"),
+                "mainValence": row.get("main_valence"),
+                "energy": row.get("energy"),
+            }
+            for row in (response.data or [])
+        ],
+    }

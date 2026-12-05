@@ -211,8 +211,9 @@
     "gate": 4,
     "variant": 0,
     "moves": [
+      "s0",
       "s1",
-      "s3"
+      "s6"
     ],
     "answer": ""
   },
@@ -221,8 +222,9 @@
     "gate": 4,
     "variant": 1,
     "moves": [
+      "s0",
       "s1",
-      "s3"
+      "s6"
     ],
     "answer": ""
   },
@@ -231,7 +233,8 @@
     "gate": 4,
     "variant": 2,
     "moves": [
-      "s1",
+      "s0",
+      "s2",
       "s3"
     ],
     "answer": ""
@@ -246,7 +249,7 @@
       "s1",
       "s2",
       "s2",
-      "s3"
+      "s4"
     ],
     "answer": ""
   },
@@ -258,9 +261,11 @@
       "s0",
       "s1",
       "s1",
-      "s3",
+      "s4",
       "s2",
-      "s3"
+      "s4",
+      "s3",
+      "s4"
     ],
     "answer": ""
   },
@@ -270,7 +275,9 @@
     "variant": 2,
     "moves": [
       "s0",
-      "s3"
+      "s3",
+      "s2",
+      "s4"
     ],
     "answer": ""
   },
@@ -397,7 +404,8 @@
     "gate": 4,
     "variant": 0,
     "moves": [
-      "ccw"
+      "g0",
+      "g2"
     ],
     "answer": ""
   },
@@ -406,8 +414,9 @@
     "gate": 4,
     "variant": 1,
     "moves": [
-      "ccw",
-      "ccw"
+      "g1",
+      "g2",
+      "g3"
     ],
     "answer": ""
   },
@@ -416,9 +425,10 @@
     "gate": 4,
     "variant": 2,
     "moves": [
-      "ccw",
-      "ccw",
-      "ccw"
+      "g0",
+      "g2",
+      "g2",
+      "g2"
     ],
     "answer": ""
   },
@@ -830,11 +840,11 @@
     "gate": 5,
     "variant": 1,
     "moves": [
-      "p0",
       "p1",
+      "p0",
       "p2",
-      "p3",
       "p4",
+      "p3",
       "p5"
     ],
     "answer": ""
@@ -844,12 +854,12 @@
     "gate": 5,
     "variant": 2,
     "moves": [
-      "p1",
-      "p0",
       "p2",
+      "p0",
+      "p4",
+      "p1",
       "p3",
-      "p5",
-      "p4"
+      "p5"
     ],
     "answer": ""
   },
@@ -972,21 +982,21 @@
     "gate": 4,
     "variant": 0,
     "moves": [],
-    "answer": "BIRD"
+    "answer": "STARLIGHT"
   },
   {
     "region": 5,
     "gate": 4,
     "variant": 1,
     "moves": [],
-    "answer": "TREE"
+    "answer": "WILDFLOWER"
   },
   {
     "region": 5,
     "gate": 4,
     "variant": 2,
     "moves": [],
-    "answer": "MOON"
+    "answer": "MOONSHADOW"
   },
   {
     "region": 5,
@@ -1153,10 +1163,12 @@
     "gate": 4,
     "variant": 0,
     "moves": [
-      "c0",
-      "c4",
-      "c1",
-      "c5"
+      "c11",
+      "c12",
+      "c13",
+      "c16",
+      "c17",
+      "c18"
     ],
     "answer": ""
   },
@@ -1165,12 +1177,12 @@
     "gate": 4,
     "variant": 1,
     "moves": [
-      "c0",
-      "c4",
-      "c1",
-      "c5",
-      "c2",
-      "c6"
+      "c7",
+      "c8",
+      "c12",
+      "c13",
+      "c17",
+      "c18"
     ],
     "answer": ""
   },
@@ -1179,14 +1191,15 @@
     "gate": 4,
     "variant": 2,
     "moves": [
-      "c0",
-      "c4",
-      "c1",
-      "c5",
-      "c2",
       "c6",
-      "c3",
-      "c7"
+      "c7",
+      "c8",
+      "c11",
+      "c12",
+      "c13",
+      "c16",
+      "c17",
+      "c18"
     ],
     "answer": ""
   },
@@ -1386,9 +1399,11 @@
       "s0",
       "s2",
       "s1",
-      "s2",
-      "s2",
-      "s3"
+      "s5",
+      "s3",
+      "s4",
+      "s4",
+      "s5"
     ],
     "answer": ""
   },
@@ -1398,9 +1413,9 @@
     "variant": 1,
     "moves": [
       "s0",
-      "s3",
+      "s4",
       "s2",
-      "s3"
+      "s5"
     ],
     "answer": ""
   },
@@ -1410,9 +1425,15 @@
     "variant": 2,
     "moves": [
       "s0",
+      "s3",
       "s1",
-      "s1",
-      "s3"
+      "s3",
+      "s2",
+      "s4",
+      "s3",
+      "s4",
+      "s4",
+      "s5"
     ],
     "answer": ""
   },

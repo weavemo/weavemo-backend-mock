@@ -33,6 +33,8 @@ function englishInstruction(k, z, description) {
       return `The four travelers take ${numbers.slice(0, 4).join(", ")} minutes respectively. Select one or two travelers on the torch side and cross. A pair takes the slower traveler’s time. Move everyone across within ${numbers[4]} minutes.`;
     case 3:
       return `Select exactly three distinct weights to reach ${numbers.at(-1)} g on the left pan.`;
+    case 8:
+      return "Match all four gear arrows to their targets. Clicking any gear turns it 90 degrees clockwise and its immediate neighbor to the right 90 degrees counterclockwise. The last gear wraps around to the first.";
     case 10:
       return "Raise each gate to increase its own water level and lower its immediate neighbors. Levels wrap between 0 and 3. Match all three targets.";
     case 11:
@@ -106,6 +108,8 @@ const phrases = [
   ["화살표를 눌러 방향을 회전하세요.", "Press an arrow to turn it."],
   ["바람길 연결 성공", "Airflow connected"],
   ["첫 기어", "First gear"],
+  ["각 기어를 눌러 회전시키세요.", "Click any gear to rotate it."],
+  ["목표", "Target"],
   ["톱니", " teeth"],
   ["마지막 기어 목표:", "Last gear target:"],
   ["왼쪽 접시", "Left pan"],
