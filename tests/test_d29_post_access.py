@@ -43,7 +43,20 @@ class FakeQuery:
                     rows = [r for r in rows if r.get(key) == value]
         if self.action == 'update':
             for row in rows:
+                was_active = row.get('content') != '[deleted]'
                 row.update(self.payload)
+
+                # Simulate the D35 database comment-count trigger.
+                if (
+                    self.name == 'comments'
+                    and was_active
+                    and row.get('content') == '[deleted]'
+                ):
+                    for post in self.db.rows['posts']:
+                        if post['id'] == row['post_id']:
+                            post['comments_count'] = max(
+                                0, post['comments_count'] - 1
+                            )
         return SimpleNamespace(data=[dict(r) for r in rows])
 
 
