@@ -172,3 +172,11 @@ app.include_router(
 )
 
 app.include_router(daily_mystery.router, prefix="/daily-mystery", tags=["Daily Mystery"])
+
+from routers import sanctuary_visits
+
+app.include_router(
+    sanctuary_visits.router,
+    prefix="/sanctuary",
+    tags=["Sanctuary Visits"],
+)
