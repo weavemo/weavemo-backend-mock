@@ -37,21 +37,7 @@ def delete_comment(
     if (c.get("content") or "") == "[deleted]":
         return {"deleted": True}
 
-    # soft delete
-    supabase.table("comments").update({"content": "[deleted]"}).eq("id", comment_id).execute()
-
-    # posts.comments_count -1
-    p_res = (
-        supabase.table("posts")
-        .select("id, comments_count, visibility")
-        .eq("id", c["post_id"])
-        .limit(1)
-        .execute()
-    )
-        # 공개 범위와 관계없이 댓글 삭제 시 댓글 수를 차감한다.
-    if p_res.data:
-        new_cc = max(0, int(p_res.data[0].get("comments_count") or 0) - 1)
-        supabase.table("posts").update({"comments_count": new_cc}).eq("id", c["post_id"]).execute()
+    supabase.table("comments").update({"content": "[deleted]"}).eq("id", comment_id).eq("user_id", current_user["user_id"]).neq("content", "[deleted]").execute()
 
     return {"deleted": True}
 
