@@ -2,6 +2,7 @@
 # main.py
 
 from routers import companion_shop
+from routers import unified_shop
 from routers import community_blocks
 from routers import dust
 from routers import world
@@ -179,4 +180,11 @@ app.include_router(
     sanctuary_visits.router,
     prefix="/sanctuary",
     tags=["Sanctuary Visits"],
+)
+
+
+app.include_router(
+    unified_shop.router,
+    prefix="/world/shop",
+    tags=["Unified Shop"],
 )
