@@ -1,4 +1,4 @@
-# weavemo-backend-mock/routers/notes.py
+# routers/notes.py
 
 import logging
 
@@ -45,7 +45,7 @@ def is_valid_id(value: object) -> bool:
 def call_notes_rpc(name: str, params: dict) -> dict:
     try:
         result = get_supabase().rpc(name, params).execute()
-    except APIError as error:
+    except Exception as error:
         logger.exception("Notes RPC failed: %s", name)
 
         raise HTTPException(
@@ -63,7 +63,9 @@ def call_notes_rpc(name: str, params: dict) -> dict:
 
     error_code = data.get("error")
 
-    if error_code:
+    if error_code is not None:
+        if not isinstance(error_code, str) or not error_code:
+            raise HTTPException(status_code=503, detail="Invalid notes response")
         errors = {
            "messaging_restricted": (
                 403,
@@ -624,6 +626,7 @@ def report_note(
         or not isinstance(report_id, str)
         or not report_id.isascii()
         or not report_id.isdecimal()
+        or len(report_id) > 19
         or not 0 < int(report_id) <= MAX_BIGINT
     ):
         raise HTTPException(

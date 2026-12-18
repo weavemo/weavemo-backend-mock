@@ -35,7 +35,7 @@ def get_supabase() -> Client:
             try:
                 _supabase = create_client(
                     settings.SUPABASE_URL,
-                    settings.SUPABASE_SERVICE_ROLE_KEY,
+                    settings.SUPABASE_SECRET_KEY,
                     options=ClientOptions(
                         auto_refresh_token=False,
                         persist_session=False,

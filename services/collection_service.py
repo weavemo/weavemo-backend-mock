@@ -1,6 +1,7 @@
 # services/collection_service.py
 
 from db.database import get_supabase
+from dependencies.premium import feature_allowed
 
 
 def get_collections(auth_uid: str):
@@ -8,7 +9,7 @@ def get_collections(auth_uid: str):
 
     user_res = (
         supabase.table("users")
-        .select("plan")
+        .select("id,plan")
         .eq("auth_uid", auth_uid)
         .limit(1)
         .execute()
@@ -18,7 +19,7 @@ def get_collections(auth_uid: str):
         raise ValueError("User not found")
 
     is_subscriber = (
-        user_res.data[0].get("plan") == "premium"
+        feature_allowed(supabase, user_res.data[0]["id"], "premium_collection")
     )
 
     result = (

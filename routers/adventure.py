@@ -330,3 +330,659 @@ def arrival_choice(body: ArrivalChoice, db=Depends(get_supabase), user=Depends(g
     if result is None:
         raise HTTPException(status_code=409, detail='Five verified gates required')
     return journey_public_state(db, user_id)
+
+
+# W02-C5-8C-PUZZLE-API BEGIN
+
+from uuid import UUID
+from fastapi import Response
+
+
+class WorldDepartureV2(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    lifecycle_id: UUID
+
+
+class WorldGateDepartureV2(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    region: int = Field(ge=1, le=8, strict=True)
+    gate: int = Field(ge=1, le=5, strict=True)
+
+
+def _journey_v2_user(user):
+    try:
+        value = user['user_id']
+        if isinstance(value, bool):
+            raise ValueError()
+        user_id = int(value)
+        if not 0 < user_id <= 9223372036854775807:
+            raise ValueError()
+        return user_id
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise HTTPException(
+            status_code=401, detail='Invalid account'
+        ) from None
+
+
+def _journey_v2_rpc(db, name, parameters):
+    try:
+        return db.rpc(name, parameters).execute().data
+    except Exception:
+        raise HTTPException(
+            status_code=503,
+            detail='Journey service unavailable',
+        ) from None
+
+
+def _journey_v2_state(db, user_id, journey_id):
+    result = _journey_v2_rpc(
+        db, 'settle_world_journey_v2', {
+            'p_user_id': user_id,
+            'p_journey_id': str(journey_id),
+        }
+    )
+
+    if not isinstance(result, dict):
+        raise HTTPException(
+            status_code=503, detail='Invalid journey response'
+        )
+
+    if result.get('ok') is not True:
+        raise HTTPException(
+            status_code=409, detail='Journey unavailable'
+        )
+
+    if result.get('journey_id') != str(journey_id):
+        raise HTTPException(
+            status_code=503, detail='Invalid journey identity'
+        )
+
+    fields = (
+        'journey_id', 'lifecycle_id', 'region',
+        'distance', 'progress', 'startedAt',
+        'completedGates', 'departureRequired',
+        'destinationReached', 'serverNow',
+    )
+
+    if any(field not in result for field in fields):
+        raise HTTPException(
+            status_code=503, detail='Incomplete journey state'
+        )
+
+    return {field: result[field] for field in fields}
+
+
+def _journey_v2_gate_rpc(
+    db, user_id, journey_id,
+    region, gate, operation, **parameters
+):
+    if not (1 <= region <= 8 and 1 <= gate <= 5):
+        raise HTTPException(
+            status_code=404, detail='Unknown gate'
+        )
+
+    result = _journey_v2_rpc(
+        db, 'world_journey_gate_v2', {
+            'p_user_id': user_id,
+            'p_journey_id': str(journey_id),
+            'p_region': region,
+            'p_gate': gate,
+            'p_operation': operation,
+            **parameters,
+        }
+    )
+
+    if not isinstance(result, dict):
+        raise HTTPException(
+            status_code=503, detail='Invalid gate response'
+        )
+
+    if result.get('error') == 'locked':
+        raise HTTPException(
+            status_code=409, detail='Gate is locked'
+        )
+
+    required = (
+        'error', 'row', 'retryReady', 'now', 'changed',
+        'limitSeconds',
+    )
+
+    if any(key not in result for key in required):
+        raise HTTPException(
+            status_code=503, detail='Incomplete gate response'
+        )
+
+    # V2 uses its immutable journey snapshot, not the legacy GATE_MINUTES.
+    limit_seconds = result['limitSeconds']
+    if type(limit_seconds) is not int or limit_seconds <= 0:
+        raise HTTPException(
+            status_code=503, detail='Invalid gate time limit'
+        )
+
+    row = result['row']
+
+    if row is not None:
+        if (
+            not isinstance(row, dict)
+            or row.get('journey_id') != str(journey_id)
+            or row.get('region') != region
+            or row.get('gate') != gate
+        ):
+            raise HTTPException(
+                status_code=503, detail='Invalid gate identity'
+            )
+
+    return result
+
+
+def _journey_v2_gate_response(
+    result, journey_id, region, gate, lang=None
+):
+    response = gate_response(
+        result, region, gate, lang
+    )
+    response['journey_id'] = str(journey_id)
+    response['limitSeconds'] = result['limitSeconds']
+    return response
+
+
+@router.get('/v2/departure/{lifecycle_id}/eligibility')
+def world_departure_eligibility_v2(
+    lifecycle_id: UUID,
+    response: Response,
+    db=Depends(get_supabase),
+    user=Depends(get_current_user),
+):
+    response.headers['Cache-Control'] = 'no-store'
+
+    result = _journey_v2_rpc(
+        db, 'get_world_departure_eligibility_v2', {
+            'p_user_id': _journey_v2_user(user),
+            'p_lifecycle_id': str(lifecycle_id),
+        }
+    )
+
+    if not isinstance(result, dict):
+        raise HTTPException(
+            status_code=503, detail='Invalid eligibility response'
+        )
+
+    fields = (
+        'ok', 'can_depart', 'reason', 'lifecycle_id',
+        'journey_mode', 'growth_phase', 'energy',
+        'required_energy', 'ready_at', 'server_now',
+    )
+
+    return {
+        field: result[field]
+        for field in fields if field in result
+    }
+
+
+@router.post('/v2/start')
+def world_start_journey_v2(
+    body: WorldDepartureV2,
+    response: Response,
+    db=Depends(get_supabase),
+    user=Depends(get_current_user),
+):
+    response.headers['Cache-Control'] = 'no-store'
+    user_id = _journey_v2_user(user)
+
+    result = _journey_v2_rpc(
+        db, 'depart_world_companion_v2', {
+            'p_user_id': user_id,
+            'p_lifecycle_id': str(body.lifecycle_id),
+        }
+    )
+
+    if not isinstance(result, dict):
+        raise HTTPException(
+            status_code=503, detail='Invalid departure response'
+        )
+
+    if result.get('ok') is not True:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                'reason': result.get(
+                    'reason', 'departure_unavailable'
+                )
+            },
+        )
+
+    try:
+        journey_id = UUID(result['journey_id'])
+        if result.get('lifecycle_id') != str(body.lifecycle_id):
+            raise ValueError()
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise HTTPException(
+            status_code=503, detail='Invalid departure identity'
+        ) from None
+
+    return _journey_v2_state(db, user_id, journey_id)
+
+
+@router.get('/v2/journeys/{journey_id}/state')
+def world_journey_state_v2(
+    journey_id: UUID,
+    response: Response,
+    db=Depends(get_supabase),
+    user=Depends(get_current_user),
+):
+    response.headers['Cache-Control'] = 'no-store'
+
+    return _journey_v2_state(
+        db, _journey_v2_user(user), journey_id
+    )
+
+
+@router.get('/v2/journeys/{journey_id}/gates/{region}/{gate}')
+def world_get_gate_v2(
+    journey_id: UUID,
+    region: int,
+    gate: int,
+    response: Response,
+    db=Depends(get_supabase),
+    user=Depends(get_current_user),
+):
+    response.headers['Cache-Control'] = 'no-store'
+
+    result = _journey_v2_gate_rpc(
+        db, _journey_v2_user(user), journey_id,
+        region, gate, 'read'
+    )
+
+    return _journey_v2_gate_response(
+        result, journey_id, region, gate
+    )
+
+
+@router.get('/v2/journeys/{journey_id}/gates/{region}/{gate}/puzzle')
+def world_get_puzzle_v2(
+    journey_id: UUID,
+    region: int,
+    gate: int,
+    response: Response,
+    lang: Language = 'ko',
+    db=Depends(get_supabase),
+    user=Depends(get_current_user),
+):
+    response.headers['Cache-Control'] = 'no-store'
+
+    result = _journey_v2_gate_rpc(
+        db, _journey_v2_user(user), journey_id,
+        region, gate, 'read'
+    )
+
+    return _journey_v2_gate_response(
+        result, journey_id, region, gate, lang
+    )
+
+
+@router.post('/v2/journeys/{journey_id}/gates/{region}/{gate}/open')
+def world_open_gate_v2(
+    journey_id: UUID,
+    region: int,
+    gate: int,
+    response: Response,
+    lang: Language = 'ko',
+    db=Depends(get_supabase),
+    user=Depends(get_current_user),
+):
+    response.headers['Cache-Control'] = 'no-store'
+
+    result = _journey_v2_gate_rpc(
+        db, _journey_v2_user(user), journey_id,
+        region, gate, 'open'
+    )
+
+    return _journey_v2_gate_response(
+        result, journey_id, region, gate, lang
+    )
+
+
+@router.post('/v2/journeys/{journey_id}/gates/{region}/{gate}/puzzle')
+def world_play_puzzle_v2(
+    journey_id: UUID,
+    region: int,
+    gate: int,
+    body: PuzzleAction,
+    response: Response,
+    lang: Language = 'ko',
+    db=Depends(get_supabase),
+    user=Depends(get_current_user),
+):
+    response.headers['Cache-Control'] = 'no-store'
+    user_id = _journey_v2_user(user)
+
+    current = _journey_v2_gate_rpc(
+        db, user_id, journey_id,
+        region, gate, 'read'
+    )
+
+    row = current['row']
+
+    if not row or row['status'] != 'playing':
+        return _journey_v2_gate_response(
+            current, journey_id, region, gate, lang
+        )
+
+    if (
+        row['attempt_count'], row['revision']
+    ) != (body.attempt, body.revision):
+        current['error'] = 'stale'
+
+        return _journey_v2_gate_response(
+            current, journey_id, region, gate, lang
+        )
+
+    parameters = {
+        'p_attempt': body.attempt,
+        'p_revision': body.revision,
+    }
+
+    if body.operation == 'move':
+        if not body.move:
+            raise HTTPException(
+                status_code=422,
+                detail='Puzzle action is required',
+            )
+
+        if len(row['moves']) < 256:
+            board = run_puzzle(
+                row, 'move', lang, move=body.move
+            )
+
+            if board.get('invalid'):
+                raise HTTPException(
+                    status_code=422,
+                    detail='Invalid puzzle action',
+                )
+
+        parameters['p_move'] = body.move
+
+    elif body.operation == 'submit':
+        # The client cannot supply the correctness result.
+        verdict = run_puzzle(
+            row, 'submit', lang, answer=body.answer
+        ).get('correct')
+
+        if type(verdict) is not bool:
+            raise HTTPException(
+                status_code=503,
+                detail='Puzzle verification unavailable',
+            )
+
+        parameters['p_correct'] = verdict
+
+    result = _journey_v2_gate_rpc(
+        db, user_id, journey_id,
+        region, gate, body.operation, **parameters
+    )
+
+    # Rebuild the board from the committed server row.
+    return _journey_v2_gate_response(
+        result, journey_id, region, gate, lang
+    )
+
+
+@router.post('/v2/journeys/{journey_id}/depart-gate')
+def world_depart_gate_v2(
+    journey_id: UUID,
+    body: WorldGateDepartureV2,
+    response: Response,
+    db=Depends(get_supabase),
+    user=Depends(get_current_user),
+):
+    response.headers['Cache-Control'] = 'no-store'
+    user_id = _journey_v2_user(user)
+
+    result = _journey_v2_rpc(
+        db, 'depart_world_gate_v2', {
+            'p_user_id': user_id,
+            'p_journey_id': str(journey_id),
+            'p_region': body.region,
+            'p_gate': body.gate,
+        }
+    )
+
+    if result is not True:
+        raise HTTPException(
+            status_code=409,
+            detail='Gate departure unavailable',
+        )
+
+    return _journey_v2_state(
+        db, user_id, journey_id
+    )
+
+# W02-C5-8C-PUZZLE-API END
+
+# W02-C5-8D-API BEGIN
+
+from datetime import datetime
+
+
+def _arrival_v2_invalid():
+    raise HTTPException(
+        status_code=503,
+        detail='Invalid arrival or settlement response',
+    )
+
+
+def _arrival_v2_uuid(value):
+    try:
+        return (
+            isinstance(value, str)
+            and str(UUID(value)) == value
+        )
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
+def _arrival_v2_timestamp(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = datetime.fromisoformat(
+            value.replace('Z', '+00:00')
+        )
+        return parsed.utcoffset() is not None
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _arrival_v2_destination(value):
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= 128
+        and value == value.strip()
+    )
+
+
+def _arrival_v2_rpc(db, user, journey_id, name):
+    result = _journey_v2_rpc(
+        db, name, {
+            'p_user_id': _journey_v2_user(user),
+            'p_journey_id': str(journey_id),
+        }
+    )
+
+    if not isinstance(result, dict):
+        _arrival_v2_invalid()
+
+    if result.get('ok') is False:
+        reason = result.get('reason')
+
+        if reason == 'journey_unavailable':
+            raise HTTPException(
+                status_code=404,
+                detail='Journey unavailable',
+            )
+
+        if reason in (
+            'disabled',
+            'arrival_not_ready',
+            'journey_incomplete',
+            'inactive_lifecycle',
+            'invalid_companion',
+            'companion_already_resident',
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail={'reason': reason},
+            )
+
+        raise HTTPException(
+            status_code=503,
+            detail='Arrival or settlement unavailable',
+        )
+
+    if (
+        result.get('ok') is not True
+        or result.get('journey_id') != str(journey_id)
+    ):
+        _arrival_v2_invalid()
+
+    return result
+
+
+@router.get('/v2/journeys/{journey_id}/arrival')
+def world_journey_arrival_v2(
+    journey_id: UUID,
+    response: Response,
+    db=Depends(get_supabase),
+    user=Depends(get_current_user),
+):
+    response.headers['Cache-Control'] = 'no-store'
+
+    result = _arrival_v2_rpc(
+        db, user, journey_id,
+        'world_journey_arrival_v2',
+    )
+
+    required = (
+        'region', 'ready', 'discovered',
+        'destinationKey', 'dueAt', 'decision',
+    )
+
+    if any(key not in result for key in required):
+        _arrival_v2_invalid()
+
+    region = result['region']
+    ready = result['ready']
+    discovered = result['discovered']
+    destination = result['destinationKey']
+    due_at = result['dueAt']
+    decision = result['decision']
+
+    if (
+        type(region) is not int
+        or not 1 <= region <= 8
+        or type(ready) is not bool
+        or type(discovered) is not bool
+        or ready != discovered
+    ):
+        _arrival_v2_invalid()
+
+    if ready:
+        if (
+            not _arrival_v2_uuid(
+                result.get('lifecycle_id')
+            )
+            or not _arrival_v2_destination(destination)
+            or not _arrival_v2_timestamp(due_at)
+            or decision not in (None, 'settled')
+            or type(result.get('replayed')) is not bool
+        ):
+            _arrival_v2_invalid()
+
+    else:
+        if (
+            destination is not None
+            or decision is not None
+            or (
+                due_at is not None
+                and not _arrival_v2_timestamp(due_at)
+            )
+        ):
+            _arrival_v2_invalid()
+
+    return {
+        'ok': True,
+        'journey_id': str(journey_id),
+        'lifecycle_id': (
+            result['lifecycle_id'] if ready else None
+        ),
+        'region': region,
+        'ready': ready,
+        'discovered': discovered,
+        'destinationKey': destination,
+        'dueAt': due_at,
+        'decision': decision,
+        'replayed': (
+            result['replayed'] if ready else False
+        ),
+    }
+
+
+class WorldSettlementV2(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+
+@router.post('/v2/journeys/{journey_id}/settle')
+def world_settle_companion_v2(
+    journey_id: UUID,
+    response: Response,
+    body: WorldSettlementV2 | None = None,
+    db=Depends(get_supabase),
+    user=Depends(get_current_user),
+):
+    response.headers['Cache-Control'] = 'no-store'
+
+    result = _arrival_v2_rpc(
+        db, user, journey_id,
+        'settle_world_companion_v2',
+    )
+
+    replayed = result.get('replayed')
+
+    if (
+        type(replayed) is not bool
+        or not _arrival_v2_uuid(
+            result.get('lifecycle_id')
+        )
+        or not _arrival_v2_uuid(
+            result.get('sanctuary_id')
+        )
+        or not _arrival_v2_destination(
+            result.get('destination_key')
+        )
+        or not _arrival_v2_timestamp(
+            result.get('settled_at')
+        )
+    ):
+        _arrival_v2_invalid()
+
+    if (
+        not replayed
+        and type(result.get('new_sanctuary')) is not bool
+    ):
+        _arrival_v2_invalid()
+
+    return {
+        'ok': True,
+        'replayed': replayed,
+        'journey_id': str(journey_id),
+        'lifecycle_id': result['lifecycle_id'],
+        'sanctuary_id': result['sanctuary_id'],
+        'destination_key': result['destination_key'],
+        'settled_at': result['settled_at'],
+        'new_sanctuary': (
+            False if replayed
+            else result['new_sanctuary']
+        ),
+    }
+
+# W02-C5-8D-API END

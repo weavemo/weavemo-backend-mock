@@ -1,4 +1,4 @@
-# weavemo-backend-mock/note_push_worker.py
+# note_push_worker.py
 
 import argparse
 import time
@@ -145,6 +145,8 @@ def run_cycle(dry_run: bool) -> int:
                     .eq("id", subscription["id"])
                     .eq("user_id", data["recipient_id"])
                     .eq("endpoint", subscription["endpoint"])
+                    .eq("p256dh", subscription["p256dh"])
+                    .eq("auth", subscription["auth"])
                     .execute()
                 )
 

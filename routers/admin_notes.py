@@ -1,11 +1,10 @@
 # weavemo-backend-mock/routers/admin_notes.py
 
 import logging
-from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from db.database import get_supabase
 from dependencies.admin import require_admin
@@ -19,11 +18,12 @@ REPORT_COLUMNS = (
     "id, report_kind, note_id, chat_message_id, "
     "chat_conversation_id, post_id, comment_id, "
     "reporter_id, reported_user_id, "
-    "reason, details, status, created_at, reviewed_at"
+    "reason, details, status, created_at, reviewed_at, reviewed_by"
 )
 
 
 class ReportStatusRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     status: Literal["reviewed", "dismissed"]
 
 
@@ -63,6 +63,11 @@ def public_report(row: dict) -> dict:
         "status": row["status"],
         "created_at": row["created_at"],
         "reviewed_at": row.get("reviewed_at"),
+        "reviewed_by": (
+            str(row["reviewed_by"])
+            if row.get("reviewed_by") is not None
+            else None
+        ),
     }
 
 
@@ -136,7 +141,8 @@ def get_note_report(
             .select(
                 REPORT_COLUMNS
                 + ", message_body_snapshot, "
-                "message_created_at_snapshot, content_snapshot"
+                "message_created_at_snapshot, content_snapshot, "
+                "note_body_snapshot, note_created_at_snapshot"
             )
             .eq("id", report_id)
             .limit(1)
@@ -151,6 +157,7 @@ def get_note_report(
 
         report = result.data[0]
         note = None
+        note_evidence_source = None
         chat_message = None
         community_content = None
 
@@ -170,22 +177,41 @@ def get_note_report(
             }
 
         elif report["report_kind"] == "note":
-            note_result = (
-                supabase.table("friend_notes")
-                .select("id, body, created_at")
-                .eq("id", report["note_id"])
-                .limit(1)
-                .execute()
-            )
+            snapshot_body = report.get("note_body_snapshot")
+            snapshot_time = report.get("note_created_at_snapshot")
 
-            if note_result.data:
-                row = note_result.data[0]
-
+            if isinstance(snapshot_body, str) and isinstance(snapshot_time, str):
+                # New reports use the immutable evidence, never the current note.
                 note = {
-                    "id": str(row["id"]),
-                    "body": row["body"],
-                    "created_at": row["created_at"],
+                    "id": str(report["note_id"]),
+                    "body": snapshot_body,
+                    "created_at": snapshot_time,
                 }
+                note_evidence_source = "report_snapshot"
+            elif snapshot_body is None and snapshot_time is None:
+                # Older reports lack a snapshot. Label the original record as
+                # unverified historical evidence; never imply it was captured at report time.
+                note_result = (
+                    supabase.table("friend_notes")
+                    .select("id, body, created_at")
+                    .eq("id", report["note_id"])
+                    .eq("sender_id", report["reported_user_id"])
+                    .eq("recipient_id", report["reporter_id"])
+                    .limit(1)
+                    .execute()
+                )
+
+                note_evidence_source = "unavailable"
+                if note_result.data:
+                    row = note_result.data[0]
+                    note = {
+                        "id": str(row["id"]),
+                        "body": row["body"],
+                        "created_at": row["created_at"],
+                    }
+                    note_evidence_source = "legacy_live"
+            else:
+                raise RuntimeError("Invalid note report snapshot")
 
         elif report["report_kind"] in ("post", "comment"):
             # 원본이 수정되거나 삭제되어도 신고 당시 내용을 확인한다.
@@ -214,6 +240,7 @@ def get_note_report(
     return {
         "report": public_report(report),
         "note": note,
+        "note_evidence_source": note_evidence_source,
         "chat_message": chat_message,
         "community_content":community_content,
     }
@@ -225,58 +252,58 @@ def update_note_report(
     report_id: int = Path(..., ge=1, le=MAX_BIGINT),
     admin=Depends(require_admin),
 ):
-    supabase = get_supabase()
-
     try:
-        # 대기 중인 신고만 처리한다.
-        # 동시에 다른 운영자가 처리했다면 덮어쓰지 않는다.
-        result = (
-            supabase.table("note_reports")
-            .update({
-                "status": body.status,
-                "reviewed_at": datetime.now(
-                    timezone.utc
-                ).isoformat(),
-            })
-            .eq("id", report_id)
-            .eq("status", "pending")
-            .execute()
-        )
-
-        if result.data:
-            return public_report(result.data[0])
-
-        existing = (
-            supabase.table("note_reports")
-            .select(REPORT_COLUMNS)
-            .eq("id", report_id)
-            .limit(1)
-            .execute()
-        )
+        result = get_supabase().rpc(
+            "weavemo_review_report",
+            {
+                "p_admin": int(admin["user_id"]),
+                "p_report_id": report_id,
+                "p_status": body.status,
+            },
+        ).execute()
     except Exception as error:
-        logger.exception("Admin report update failed")
-
+        logger.exception("Admin report review failed")
         raise HTTPException(
             status_code=503,
             detail="Could not update report",
         ) from error
 
-    if not existing.data:
+    data = result.data
+    if isinstance(data, dict) and isinstance(data.get("error"), str):
+        errors = {
+            "invalid_request": (400, "Invalid report request"),
+            "admin_required": (403, "Admin access required"),
+            "not_found": (404, "Report not found"),
+            "already_processed": (409, "Report already processed"),
+        }
+        status_code, detail = errors.get(
+            data["error"], (503, "Could not update report")
+        )
+        raise HTTPException(status_code=status_code, detail=detail)
+
+    report = data.get("report") if isinstance(data, dict) else None
+    if (
+        not isinstance(data, dict)
+        or data.get("ok") is not True
+        or not isinstance(report, dict)
+        or str(report.get("id")) != str(report_id)
+        or report.get("status") != body.status
+        or not isinstance(report.get("reviewed_at"), str)
+    ):
         raise HTTPException(
-            status_code=404,
-            detail="Report not found",
+            status_code=503,
+            detail="Invalid report review response",
         )
 
-    report = existing.data[0]
-
-    # 같은 처리의 재요청은 성공으로 돌려준다.
-    if report["status"] == body.status:
+    try:
         return public_report(report)
+    except (KeyError, TypeError, ValueError) as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Invalid report review response",
+        ) from error
 
-    raise HTTPException(
-        status_code=409,
-        detail="Report already processed",
-    )
+
 # weavemo-backend-mock/routers/admin_notes.py
 # 기존 코드 맨 아래에 추가
 

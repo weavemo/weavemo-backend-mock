@@ -1,6 +1,7 @@
 # routers/world.py
 from routers.decor import router as decor_router
 from routers.world_cycle import router as world_cycle_router
+from routers.world_map import router as world_map_router
 from services.companion_energy import load_companion_energy
 from routers.world_story import router as world_story_router
 from routers.world_layout import router as world_layout_router
@@ -23,6 +24,7 @@ logger = logging.getLogger(__name__)
 router.include_router(token_exchange_router, prefix="/tokens")
 router.include_router(world_story_router, prefix="/story")
 router.include_router(world_cycle_router)
+router.include_router(world_map_router)
 
 
 @router.post("/initialize")

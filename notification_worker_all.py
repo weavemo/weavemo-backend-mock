@@ -24,12 +24,13 @@ def process_user(
     supabase,
     user: dict,
     push_enabled: bool,
-) -> None:
+) -> int:
     due_notifications = get_due_notifications(user)
 
     if not due_notifications:
-        return
+        return 0
 
+    errors = 0
     inbox_ready = False
 
     for due in due_notifications:
@@ -48,9 +49,11 @@ def process_user(
 
         if saved:
             inbox_ready = True
+        else:
+            errors += 1
 
     if not inbox_ready or not push_enabled:
-        return
+        return errors
 
     # 기기 등록이 없어도 위의 알림함 저장은 완료된다.
     # 기기는 ID 순서로 나눠 조회해 누락을 피한다.
@@ -66,7 +69,7 @@ def process_user(
     )
 
     if not latest.data:
-        return
+        return errors
 
     max_subscription_id = latest.data[0]["id"]
 
@@ -94,32 +97,38 @@ def process_user(
                 # 기존 함수가 최신 예약과 기기 상태를 재확인한다.
                 # 알림함의 고유 제약으로 중복 기록은 생기지 않는다.
                 # 푸시 중복 방지와 만료 기기 정리도 그대로 사용한다.
-                process_subscription(subscription["id"])
+                errors += process_subscription(
+                    subscription["id"], expected_user_id=user["id"]
+                )
             except Exception as error:
+                errors += 1
                 print(
                     f"Device {subscription['id']} failed: "
                     f"{type(error).__name__}",
                     flush=True,
                 )
 
+    return errors
+
 
 def run_cycle(
     dry_run: bool,
     push_enabled: bool,
-) -> None:
+) -> int:
     supabase = get_supabase()
 
     latest = (
         supabase.table("users")
         .select("id")
+        .eq("is_active", True)
         .order("id", desc=True)
         .limit(1)
         .execute()
     )
 
     if not latest.data:
-        print("No users found.", flush=True)
-        return
+        print("No active users found.", flush=True)
+        return 0
 
     max_user_id = latest.data[0]["id"]
     last_user_id = 0
@@ -133,6 +142,7 @@ def run_cycle(
                 "id, locale, notification_timezone, "
                 "notif_time_am, notif_time_pm"
             )
+            .eq("is_active", True)
             .gt("id", last_user_id)
             .lte("id", max_user_id)
             .order("id")
@@ -159,7 +169,7 @@ def run_cycle(
                 continue
 
             try:
-                process_user(
+                errors += process_user(
                     supabase,
                     user,
                     push_enabled,
@@ -175,9 +185,10 @@ def run_cycle(
 
     print(
         f"Cycle completed. Users={checked}, "
-        f"UserErrors={errors}, DryRun={dry_run}",
+        f"Errors={errors}, DryRun={dry_run}",
         flush=True,
     )
+    return errors
 
 
 def main() -> None:
@@ -224,12 +235,14 @@ def main() -> None:
         while True:
             started = time.monotonic()
 
+            errors = 0
             try:
-                run_cycle(
+                errors = run_cycle(
                     dry_run=args.dry_run,
                     push_enabled=push_enabled,
                 )
             except Exception as error:
+                errors = 1
                 print(
                     "Notification cycle failed:",
                     type(error).__name__,
@@ -237,7 +250,7 @@ def main() -> None:
                 )
 
             if args.once:
-                break
+                raise SystemExit(1 if errors else 0)
 
             elapsed = time.monotonic() - started
 

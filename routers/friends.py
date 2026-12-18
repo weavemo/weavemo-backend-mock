@@ -1,5 +1,6 @@
-# weavemo-backend-mock/routers/friends.py
+# routers/friends.py
 
+import logging
 from typing import Literal
 from services.reward_ownership import (
     owned_reward_keys,
@@ -21,6 +22,7 @@ from db.database import get_supabase
 from dependencies.auth import get_current_user
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 MAX_BIGINT = 9223372036854775807
 
@@ -75,16 +77,20 @@ def change_friendship(
     target_user_id: int,
     action: str,
 ) -> dict:
-    supabase = get_supabase()
+    try:
+        supabase = get_supabase()
 
-    result = supabase.rpc(
-        "weavemo_friend_action",
-        {
-            "p_actor": user_id,
-            "p_target": target_user_id,
-            "p_action": action,
-        },
-    ).execute()
+        result = supabase.rpc(
+            "weavemo_friend_action",
+            {
+                "p_actor": user_id,
+                "p_target": target_user_id,
+                "p_action": action,
+            },
+        ).execute()
+    except Exception as exc:
+        logger.exception("Social RPC failed: weavemo_friend_action")
+        raise HTTPException(status_code=503, detail="Could not update friendship") from exc
 
     data = result.data
 
@@ -127,7 +133,9 @@ def change_friendship(
         ),
     }
 
-    if error:
+    if error is not None:
+        if not isinstance(error, str) or not error:
+            raise HTTPException(status_code=503, detail="Invalid social response")
         status_code, detail = errors.get(
             error,
             (503, "Could not update friendship"),
@@ -138,6 +146,18 @@ def change_friendship(
             detail=detail,
         )
 
+    expected = {"request": "pending", "accept": "accepted",
+                "reject": "removed", "cancel": "removed", "remove": "removed"}.get(action)
+    if expected is None or data.get("status") != expected:
+        raise HTTPException(status_code=503, detail="Invalid friendship response")
+    if expected != "removed":
+        value = data.get("friendship_id")
+        if (
+            not isinstance(value, str) or not value.isascii()
+            or not value.isdecimal() or len(value) > 19
+            or not 1 <= int(value) <= MAX_BIGINT
+        ):
+            raise HTTPException(status_code=503, detail="Invalid friendship response")
     return data
 
 
@@ -707,16 +727,20 @@ def change_user_block(
     target_user_id: int,
     action: str,
 ) -> dict:
-    supabase = get_supabase()
+    try:
+        supabase = get_supabase()
 
-    result = supabase.rpc(
-        "weavemo_block_action",
-        {
-            "p_actor": user_id,
-            "p_target": target_user_id,
-            "p_action": action,
-        },
-    ).execute()
+        result = supabase.rpc(
+            "weavemo_block_action",
+            {
+                "p_actor": user_id,
+                "p_target": target_user_id,
+                "p_action": action,
+            },
+        ).execute()
+    except Exception as exc:
+        logger.exception("Social RPC failed: weavemo_block_action")
+        raise HTTPException(status_code=503, detail="Could not update block") from exc
 
     data = result.data
 
@@ -743,7 +767,9 @@ def change_user_block(
         ),
     }
 
-    if error:
+    if error is not None:
+        if not isinstance(error, str) or not error:
+            raise HTTPException(status_code=503, detail="Invalid social response")
         status_code, detail = errors.get(
             error,
             (503, "Could not update block"),
@@ -754,7 +780,7 @@ def change_user_block(
             detail=detail,
         )
 
-    if not isinstance(data.get("blocked"), bool):
+    if action not in ("block", "unblock") or data.get("blocked") is not (action == "block"):
         raise HTTPException(
             status_code=503,
             detail="Invalid block response",

@@ -1,3 +1,5 @@
+# routers/auth.py
+
 import httpx
 
 from fastapi import APIRouter, HTTPException, Depends, status
@@ -20,10 +22,6 @@ from config.settings import settings
 
 router = APIRouter()
 bearer = HTTPBearer()
-
-# 로컬 개발용. 배포 시 실제 프론트엔드 주소로 변경.
-RESET_URL = "http://www.localhost:5173/reset-password"
-
 
 class RecoveryRequest(BaseModel):
     email: str
@@ -131,6 +129,8 @@ def register(body: RegisterRequest):
                 .insert({
                     "auth_uid": str(res.user.id),
                     "email": res.user.email or email,
+                    # Fix the account reward calendar at initial profile creation.
+                    "timezone": notification_timezone,
                     **preferences,
                 })
                 .execute()
@@ -232,9 +232,9 @@ def request_password_recovery(body: RecoveryRequest):
     try:
         response = httpx.post(
             f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1/recover",
-            params={"redirect_to": RESET_URL},
+            params={"redirect_to": f"{settings.frontend_origin}/reset-password"},
             headers={
-                "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
+                "apikey": settings.SUPABASE_PUBLISHABLE_KEY,
             },
             json={"email": email},
             timeout=15,
@@ -270,7 +270,7 @@ def reset_password(
         response = httpx.put(
             f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1/user",
             headers={
-                "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
+                "apikey": settings.SUPABASE_PUBLISHABLE_KEY,
                 "Authorization": f"Bearer {credentials.credentials}",
             },
             json={

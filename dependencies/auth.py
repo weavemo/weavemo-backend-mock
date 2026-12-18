@@ -8,7 +8,7 @@ from fastapi.security import (
     HTTPBearer,
     HTTPAuthorizationCredentials,
 )
-from jose import jwt, JWTError
+from uuid import UUID
 
 from config.settings import settings
 from db.database import get_supabase
@@ -16,6 +16,74 @@ from db.database import get_supabase
 
 logger = logging.getLogger(__name__)
 security = HTTPBearer()
+
+# Thread-safe transport; authorization is passed per request, never stored in
+# shared client headers, cookies or a mutable Supabase Auth session.
+_auth_transport = httpx.Client(
+    timeout=httpx.Timeout(10.0, connect=5.0),
+    limits=httpx.Limits(max_connections=40, max_keepalive_connections=20),
+    follow_redirects=False,
+)
+
+
+def _unauthorized():
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="session_expired",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+def _auth_unavailable():
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Auth backend unavailable",
+    )
+
+
+def verify_access_user(token: str) -> tuple[str, str]:
+    # Only a user access JWT may be used here, never an API key. The Auth
+    # server validates its signature, expiry and user/session identity.
+    if (
+        not isinstance(token, str)
+        or len(token) > 16384
+        or token.count(".") != 2
+        or any(not part for part in token.split("."))
+        or any(char.isspace() for char in token)
+    ):
+        raise _unauthorized()
+    try:
+        response = _auth_transport.get(
+            f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1/user",
+            headers={
+                "apikey": settings.SUPABASE_PUBLISHABLE_KEY,
+                "Authorization": f"Bearer {token}",
+            },
+        )
+    except httpx.HTTPError:
+        logger.warning("Auth token verification transport failed")
+        raise _auth_unavailable() from None
+
+    if response.status_code in (400, 401, 403):
+        raise _unauthorized()
+    if response.status_code != 200:
+        logger.warning("Auth token verification unavailable: status=%s", response.status_code)
+        raise _auth_unavailable()
+
+    try:
+        user = response.json()
+        if not isinstance(user, dict):
+            raise ValueError("Unexpected user response")
+        auth_uid = str(UUID(str(user["id"])))
+        email = user.get("email")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        logger.warning("Auth token verification returned an invalid user response")
+        raise _auth_unavailable() from None
+
+    if user.get("role") != "authenticated" or not isinstance(email, str) or not email.strip():
+        raise _unauthorized()
+    return auth_uid, email
+
 
 
 def fetch_user_rows(supabase, auth_uid: str):
@@ -51,36 +119,7 @@ def get_current_user(
     creds: HTTPAuthorizationCredentials = Depends(security),
     supabase=Depends(get_supabase),
 ):
-    token = creds.credentials
-
-    try:
-        payload = jwt.decode(
-            token,
-            settings.SUPABASE_JWT_SECRET,
-            algorithms=["HS256"],
-            options={"verify_aud": False},
-        )
-    except JWTError as error:
-        logger.warning(
-            "Access token validation failed: %s: %s",
-            type(error).__name__,
-            str(error),
-        )
-
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired token",
-            headers={"WWW-Authenticate": "Bearer"},
-        ) from error
-
-    auth_uid = payload.get("sub")
-    email = payload.get("email")
-
-    if not auth_uid:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token payload",
-        )
+    auth_uid, email = verify_access_user(creds.credentials)
 
     try:
         lookup_started = perf_counter()
@@ -91,7 +130,7 @@ def get_current_user(
             flush=True,
         )
     except Exception:
-        logger.exception("Auth user lookup failed")
+        logger.warning("Auth user lookup failed")
 
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -125,7 +164,7 @@ def get_current_user(
             user = result.data[0]
 
         except Exception:
-            logger.exception("Auth user creation failed")
+            logger.warning("Auth user creation failed")
 
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

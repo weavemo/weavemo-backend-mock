@@ -15,7 +15,7 @@ from fastapi import (
 from postgrest.exceptions import APIError
 
 from db.database import get_supabase
-from dependencies.premium import require_premium
+from dependencies.premium import require_feature
 from services.post_access import require_post_access
 from services.post_image import (
     MAX_UPLOAD_BYTES,
@@ -64,7 +64,7 @@ def _cleanup_if_missing(supabase, bucket, storage_path: str) -> str:
 def upload_post_image(
     post_id: int,
     file: UploadFile = File(...),
-    current_user=Depends(require_premium),
+    current_user=Depends(require_feature("community_image")),
     supabase=Depends(get_supabase),
 ):
     post = require_post_access(

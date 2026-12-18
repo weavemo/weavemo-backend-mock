@@ -215,6 +215,31 @@ from fastapi import Query
 # Adventure letter notices reuse the existing inbox and its bell polling.
 # Opening an inbox item does NOT start the puzzle clock.
 def sync_adventure_letters(supabase, user_id: int) -> None:
+    # W02-C5-8C-LETTER-API BEGIN
+    result = supabase.rpc(
+        "sync_world_journey_letters_v2",
+        {"p_user_id": user_id},
+    ).execute().data
+
+    if (
+        not isinstance(result, dict)
+        or result.get("ok") is not True
+        or type(result.get("handled")) is not bool
+        or type(result.get("created")) is not bool
+    ):
+        raise RuntimeError("World journey letter sync unavailable")
+
+    if result["handled"]:
+        return
+
+    # Only an explicit disabled legacy response permits fallback.
+    if (
+        result.get("reason") != "disabled"
+        or result["created"]
+    ):
+        raise RuntimeError("Invalid legacy letter routing")
+    # W02-C5-8C-LETTER-API END
+
     from routers.adventure import settle_journey
     from services.adventure_engine import utc_now
 

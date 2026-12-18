@@ -1,13 +1,18 @@
-from supabase import create_client, Client
+# core/supabase.py
+
+from supabase import Client, ClientOptions, create_client
+
 from config.settings import settings
 
-_supabase: Client | None = None
 
 def get_supabase() -> Client:
-    global _supabase
-    if _supabase is None:
-        _supabase = create_client(
-            settings.SUPABASE_URL,
-            settings.SUPABASE_SERVICE_ROLE_KEY,
-        )
-    return _supabase
+    # A fresh public Auth client for each signup/login. Never sign users into
+    # the shared privileged database client or retain a user's session here.
+    return create_client(
+        settings.SUPABASE_URL,
+        settings.SUPABASE_PUBLISHABLE_KEY,
+        options=ClientOptions(
+            auto_refresh_token=False,
+            persist_session=False,
+        ),
+    )

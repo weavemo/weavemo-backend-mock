@@ -1,13 +1,13 @@
-# weavemo-backend-mock/routers/comments.py
+# routers/comments.py
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 import time
 import httpx
 from services.post_access import require_post_access
 from routers.friends import get_blocked_ids
 from services.hidden_content import get_hidden_content_ids
 from dependencies.auth import get_current_user
-from dependencies.premium import require_premium
+from dependencies.premium import require_feature
 from db.database import get_supabase
 
 router = APIRouter()
@@ -94,7 +94,11 @@ def list_comments(
     post_id: int,
     current_user=Depends(get_current_user),  # 로그인 필수
     supabase=Depends(get_supabase),
+    response: Response = None,
 ):
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+
     # 댓글 조회 전에 게시물 공개 범위와 양방향 차단 검사
     require_post_access(
         supabase,
@@ -160,7 +164,7 @@ def list_comments(
 def create_comment(
     post_id: int,
     body: dict,
-    current_user=Depends(require_premium),  # 프리미엄만
+    current_user=Depends(require_feature("community_comment")),  # 프리미엄만
     supabase=Depends(get_supabase),
 ):
     # 댓글 작성 전에 게시물 공개 범위와 양방향 차단 검사
@@ -170,12 +174,17 @@ def create_comment(
         current_user,
     )
 
-    is_anon = bool(body.get("isAnonymous", False))
-    content = (body.get("content") or "").strip()
-    
-    # 응원 댓글 여부
-    is_encouragement = body.get("isEncouragement") is True
-    
+    is_anon = body.get("isAnonymous", False)
+    content = body.get("content", "")
+    is_encouragement = body.get("isEncouragement", False)
+    if not isinstance(content, str):
+        raise HTTPException(status_code=400, detail="Invalid content")
+    if type(is_anon) is not bool:
+        raise HTTPException(status_code=400, detail="Invalid anonymous setting")
+    if type(is_encouragement) is not bool:
+        raise HTTPException(status_code=400, detail="Invalid encouragement setting")
+    content = content.strip()
+
     # 응원은 공개 댓글로만 작성
     if is_encouragement and is_anon:
         raise HTTPException(

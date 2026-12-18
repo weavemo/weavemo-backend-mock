@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, model_validator
 from db.database import get_supabase
 from dependencies.auth import get_current_user
 from routers.adventure import journey_public_state
+from services.sanctuary_access import check_sanctuary_access
 
 router = APIRouter()
 DESTINATIONS = ('airplane','station','cruise','barn','lighthouse','hanok','observatory','windmill')
@@ -59,11 +60,17 @@ def default_state(destination):
     bp=blueprint(destination)
     return {'version':2,'destination':destination,'surfaces':deepcopy(bp['surfaces']),'furniture':[],'unlockedZones':['zone-1','zone-2','zone-3']}
 
-def check_access(db,uid,destination):
+def check_legacy_access(db,uid,destination):
     journey=journey_public_state(db,int(uid))
     index=DESTINATIONS.index(destination)+1
     if not journey or not journey.get('arrived') or int(journey.get('region',0))!=index:
         raise HTTPException(403,'Destination is not currently unlocked by the journey')
+
+
+def check_access(db,uid,destination):
+    return check_sanctuary_access(
+        db, uid, destination, check_legacy_access
+    )
 
 def normalize_saved(raw,destination):
     if isinstance(raw,dict) and raw.get('version')==2:

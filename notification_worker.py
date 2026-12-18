@@ -56,20 +56,22 @@ def save_inbox_notification(
         return False
 
 
-def process_subscription(subscription_id: int) -> None:
+def process_subscription(subscription_id: int, expected_user_id: int | None = None) -> int:
     supabase = get_supabase()
 
-    subscription_result = (
+    subscription_query = (
         supabase.table("push_subscriptions")
         .select("id, user_id, endpoint, p256dh, auth")
         .eq("id", subscription_id)
         .limit(1)
-        .execute()
     )
+    if expected_user_id is not None:
+        subscription_query = subscription_query.eq("user_id", expected_user_id)
+    subscription_result = subscription_query.execute()
 
     if not subscription_result.data:
         print("Subscription not found.", flush=True)
-        return
+        return 0
 
     subscription = subscription_result.data[0]
 
@@ -80,17 +82,19 @@ def process_subscription(subscription_id: int) -> None:
             "notif_time_am, notif_time_pm"
         )
         .eq("id", subscription["user_id"])
+        .eq("is_active", True)
         .limit(1)
         .execute()
     )
 
     if not user_result.data:
-        print("User not found.", flush=True)
-        return
+        print("Active user not found.", flush=True)
+        return 0
 
     user = user_result.data[0]
     due_notifications = get_due_notifications(user)
 
+    errors = 0
     for due in due_notifications:
         payload = get_reminder_payload(
             kind=due["notification_kind"],
@@ -109,6 +113,7 @@ def process_subscription(subscription_id: int) -> None:
         )
 
         if not inbox_saved:
+            errors += 1
             continue
 
         try:
@@ -129,6 +134,7 @@ def process_subscription(subscription_id: int) -> None:
                 # 오늘 이 기기에 이미 시도한 종류는 다시 보내지 않는다.
                 continue
 
+            errors += 1
             print(
                 "Delivery claim failed:",
                 type(error).__name__,
@@ -137,6 +143,7 @@ def process_subscription(subscription_id: int) -> None:
             continue
 
         if not claim_result.data:
+            errors += 1
             print(
                 "Delivery claim was not confirmed.",
                 flush=True,
@@ -160,6 +167,9 @@ def process_subscription(subscription_id: int) -> None:
                 flush=True,
             )
 
+        if status == "failed":
+            errors += 1
+
         try:
             (
                 supabase.table("notification_deliveries")
@@ -171,10 +181,12 @@ def process_subscription(subscription_id: int) -> None:
                     ).isoformat(),
                 })
                 .eq("id", delivery_id)
+                .eq("status", "claimed")
                 .execute()
             )
         except Exception as error:
             # 접수됐을 수 있는 알림은 다시 보내지 않는다.
+            errors += 1
             print(
                 "Delivery result save failed:",
                 type(error).__name__,
@@ -195,6 +207,9 @@ def process_subscription(subscription_id: int) -> None:
                     .delete()
                     .eq("id", subscription["id"])
                     .eq("user_id", subscription["user_id"])
+                    .eq("endpoint", subscription["endpoint"])
+                    .eq("p256dh", subscription["p256dh"])
+                    .eq("auth", subscription["auth"])
                     .execute()
                 )
 
@@ -204,14 +219,20 @@ def process_subscription(subscription_id: int) -> None:
                     flush=True,
                 )
 
-                return
+                return errors
 
             except Exception as error:
+                errors += 1
                 print(
                     "Expired subscription cleanup failed:",
                     type(error).__name__,
                     flush=True,
                 )
+                # The endpoint was already reported expired; do not resend.
+                return errors
+
+    return errors
+
 
 def main() -> None:
     parser = argparse.ArgumentParser()
@@ -247,11 +268,13 @@ def main() -> None:
         while True:
             started = time.monotonic()
 
+            errors = 0
             try:
-                process_subscription(
+                errors = process_subscription(
                     args.subscription_id
                 )
             except Exception as error:
+                errors = 1
                 print(
                     "Notification cycle failed:",
                     type(error).__name__,
@@ -263,7 +286,7 @@ def main() -> None:
                     "Notification check completed.",
                     flush=True,
                 )
-                break
+                raise SystemExit(1 if errors else 0)
 
             elapsed = time.monotonic() - started
             time.sleep(max(1, 20 - elapsed))

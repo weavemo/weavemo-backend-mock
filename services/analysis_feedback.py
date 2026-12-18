@@ -17,9 +17,9 @@ TOKEN_ISSUER = "weavemo-backend"
 
 
 def _signing_key() -> str:
-    # 로그인 토큰과 구분되는 피드백 전용 서명 키를 파생한다.
+    # Derive only from the independent WeaveMo feedback secret.
     return hmac.new(
-        settings.SUPABASE_JWT_SECRET.encode("utf-8"),
+        settings.ANALYSIS_FEEDBACK_SECRET.encode("utf-8"),
         b"weavemo:analysis-feedback:v1",
         hashlib.sha256,
     ).hexdigest()

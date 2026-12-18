@@ -137,94 +137,14 @@ class ProfileUpdateRequest(BaseModel):
     ] = None
 
 
-# weavemo-backend-mock/routers/user.py
-# get_my_profile 함수 위에 추가
-
-def verify_profile_auth_user(supabase, token: str, auth_uid: str):
-    try:
-        response = supabase.auth.get_user(token)
-    except Exception as error:
-        error_code = getattr(error, "code", None)
-        error_status = getattr(error, "status", None)
-
-        missing_session = (
-            "session from session_id claim in jwt does not exist"
-            in str(error).lower()
-        )
-
-        # 토큰·이메일·오류 원문은 출력하지 않는다.
-        print(
-            "[user/me] auth verification failed:",
-            f"type={type(error).__name__}",
-            f"code={error_code}",
-            f"status={error_status}",
-            f"missing_session={missing_session}",
-            flush=True,
-        )
-
-        session_error_codes = {
-            "session_not_found",
-            "session_expired",
-            "refresh_token_not_found",
-            "refresh_token_already_used",
-            "bad_jwt",
-        }
-
-        if (
-            error_code in session_error_codes
-            or str(error_status) == "401"
-            or missing_session
-        ):
-            raise HTTPException(
-                status_code=401,
-                detail="session_expired",
-                headers={"WWW-Authenticate": "Bearer"},
-            ) from error
-
-        raise HTTPException(
-            status_code=503,
-            detail="Could not verify account email",
-        ) from error
-
-    auth_user = response.user
-
-    if not auth_user or auth_user.id != auth_uid:
-        print(
-            "[user/me] auth verification failed:",
-            "reason=account_mismatch",
-            flush=True,
-        )
-
-        raise HTTPException(
-            status_code=401,
-            detail="Account mismatch",
-        )
-
-    return auth_user
-
-@router.get("/me")   
+@router.get("/me")
 def get_my_profile(
     current_user=Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials = Depends(bearer),
 ):
     supabase = get_supabase()
     user_id = current_user["user_id"]
-
-    auth_user = verify_profile_auth_user(
-        supabase,
-        credentials.credentials,
-        current_user["auth_uid"],
-    )
-
-    verified_email = auth_user.email
-
-    if (
-        verified_email
-        and verified_email != current_user.get("email")
-    ):
-        supabase.table("users").update({
-            "email": verified_email
-        }).eq("id", user_id).execute()
+    # The authentication dependency already verified this email at Supabase.
+    verified_email = current_user.get("email")
 
     stats_res = (
         supabase.table("user_stats")
@@ -239,7 +159,7 @@ def get_my_profile(
         supabase.table("users")
         .select(
             "locale, notif_time_am, notif_time_pm, "
-            "appearance, notification_timezone"
+            "appearance, notification_timezone, email"
         )
         .eq("id", user_id)
         .limit(1)
@@ -247,6 +167,12 @@ def get_my_profile(
     )
     
     settings = settings_res.data[0] if settings_res.data else {}
+
+    if settings_res.data and verified_email and verified_email != settings.get("email"):
+        supabase.table("users").update({
+            "email": verified_email,
+        }).eq("id", user_id).execute()
+
 
     return {
         "user": {
@@ -547,7 +473,7 @@ def verify_current_password(
             f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1/token",
             params={"grant_type": "password"},
             headers={
-                "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
+                "apikey": settings.SUPABASE_PUBLISHABLE_KEY,
             },
             json={
                 "email": email,
@@ -581,7 +507,7 @@ def update_auth_user(token: str, changes: dict, redirect_to: str | None = None):
             f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1/user",
             params={"redirect_to": redirect_to} if redirect_to else None,
             headers={
-                "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
+                "apikey": settings.SUPABASE_PUBLISHABLE_KEY,
                 "Authorization": f"Bearer {token}",
             },
             json=changes,
@@ -632,7 +558,7 @@ def change_email(
     update_auth_user(
         credentials.credentials,
         {"email": new_email},
-        redirect_to="http://www.localhost:5173/login",
+        redirect_to=f"{settings.frontend_origin}/login",
     )
 
     # 여기서 users.email을 변경하지 않는다.

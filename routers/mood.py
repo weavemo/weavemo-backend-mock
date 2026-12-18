@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Header, status
 from postgrest.exceptions import APIError
 from db.database import get_supabase
 from dependencies.auth import get_current_user
+from dependencies.premium import feature_allowed
 from schemas.mood import (
     MoodInput,
     MoodResult,
@@ -169,6 +170,8 @@ def get_analysis(
     user_id: int = current_user["user_id"]
     range_key = range.strip().lower()
     is_premium = current_user.get("plan") == "premium"
+    if range_key == "30d":
+        is_premium = feature_allowed(supabase, user_id, "analysis_30day")
 
     # 무료 사용자의 30일 요청은 분석 실행 전에 차단한다.
     if range_key == "30d" and not is_premium:
@@ -329,7 +332,7 @@ def _feedback_claims(token: str, current_user: dict) -> dict:
     # 발급 후 구독 상태가 바뀐 경우도 현재 권한을 적용한다.
     if (
         claims["analysis_range"] == "30d"
-        and current_user.get("plan") != "premium"
+        and not feature_allowed(get_supabase(), current_user["user_id"], "analysis_30day")
     ):
         raise HTTPException(
             status_code=403,

@@ -17,6 +17,7 @@ from routers import community_reports
 from routers import admin_notes
 from routers import adventure
 from fastapi import FastAPI
+from config.settings import settings
 from fastapi.middleware.cors import CORSMiddleware
 from routers import auth, user, mood, stats, action, journal, badge, journal_entries, weekly_summaries, zen_art, capsule, collection
 from routers.posts import router as posts_router
@@ -44,17 +45,12 @@ app.mount(
     name="uploads",
 )
 
-origins = [
-    "http://localhost:5173",
-    "http://www.localhost:5173",
-    "http://127.0.0.1:5173",
-    "http://192.168.1.132:5173",
-]
+origins = settings.cors_origins
 
 # ⭐ CORS 설정
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins,       # 개발 단계에서는 전체 허용 O
+    allow_origins=origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -73,7 +69,7 @@ app.include_router(weekly_summaries.router, tags=["WeeklySummaries"])
 app.include_router(posts_router, prefix="/posts", tags=["posts"])
 app.include_router(comments_router, prefix="/posts", tags=["comments"])
 app.include_router(comments_actions_router, prefix="/comments", tags=["comments"])
-app.include_router(zen_art.router, prefix="/zen-art", tags=["zen-art"])
+app.include_router(zen_art.configured_router(settings), prefix="/zen-art", tags=["zen-art"])
 app.include_router(capsule.router, prefix="/capsule", tags=["capsule"])
 app.include_router(collection.router, prefix="/collections", tags=["collections"])
 app.include_router(analysis_access_router)
@@ -188,3 +184,8 @@ app.include_router(
     prefix="/world/shop",
     tags=["Unified Shop"],
 )
+from routers import world_restoration
+app.include_router(world_restoration.router)
+
+from routers import admin_operating
+app.include_router(admin_operating.router)

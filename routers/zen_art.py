@@ -1,11 +1,21 @@
-# weavemo-backend-mock/routers/zen_art.py
+# routers/zen_art.py
 
 from fastapi import APIRouter, Depends
+from config.settings import Settings
 from db.database import get_supabase
 from dependencies.auth import get_current_user
 import random
 
 router = APIRouter()
+debug_router = APIRouter()
+
+
+def configured_router(config: Settings) -> APIRouter:
+    selected = APIRouter()
+    selected.include_router(router)
+    if config.debug_routes_enabled:
+        selected.include_router(debug_router)
+    return selected
 
 
 @router.get("/gallery")
@@ -65,7 +75,7 @@ def get_gallery(current_user=Depends(get_current_user)):
     return {"items": result}
 
 
-@router.post("/debug/add-fragment")
+@debug_router.post("/debug/add-fragment")
 def add_fragment(current_user=Depends(get_current_user)):
     supabase = get_supabase()
     user_id = current_user["user_id"]

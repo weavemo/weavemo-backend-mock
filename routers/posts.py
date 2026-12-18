@@ -1,13 +1,14 @@
-﻿# weavemo-backend-mock/routers/posts.py
+# routers/posts.py
 
+import logging
 from time import perf_counter
 from datetime import datetime, date
 from postgrest.exceptions import APIError
 from services.hidden_content import get_hidden_content_ids
 from dependencies.auth import get_current_user
-from dependencies.premium import require_premium
+from dependencies.premium import require_feature
 from db.database import get_supabase
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from services.post_access import (
     require_post_access,
     users_are_blocked,
@@ -15,6 +16,7 @@ from services.post_access import (
 )
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 ALLOWED_CATEGORIES = {"share", "question", "thanks"}
 ALLOWED_VISIBILITIES = {"public", "friends", "private"}
@@ -115,21 +117,55 @@ def _post_to_dto(p: dict, current_user: dict, *, include_content: bool) -> dict:
 
     return dto
 
-def _recalc_likes_count(supabase, post_id: int) -> int:
-    """
-    likes_count를 posts 테이블에 저장해두는 구조라면,
-    동시성/재시도에도 안전하게 '진짜' likes 수로 다시 맞춘다.
-    """
-    cnt_res = (
-        supabase.table("post_likes")
-        .select("post_id", count="exact")
-        .eq("post_id", post_id)
-        .execute()
-    )
-    # postgrest response에 count가 있을 수도/없을 수도 있어서 안전 처리
-    likes_count = int(getattr(cnt_res, "count", None) or 0)
-    supabase.table("posts").update({"likes_count": likes_count}).eq("id", post_id).execute()
-    return likes_count
+def _community_rpc(supabase, name: str, params: dict) -> dict:
+    """A mutation is never retried automatically after an ambiguous response."""
+    try:
+        data = supabase.rpc(name, params).execute().data
+    except APIError as error:
+        if error.code == "P0001" and error.message == "post_not_available":
+            raise HTTPException(status_code=404, detail="Post not found") from error
+        logger.exception("Community RPC failed: %s", name)
+        raise HTTPException(status_code=503, detail="Community service unavailable") from error
+    except Exception as error:
+        logger.exception("Community RPC failed: %s", name)
+        raise HTTPException(status_code=503, detail="Community service unavailable") from error
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=503, detail="Invalid community response")
+    return data
+
+
+def _interaction(supabase, post_id: int, current_user: dict, action: str) -> dict:
+    # Fast fail before any write; the RPC rechecks access under the post lock.
+    require_post_access(supabase, post_id, current_user)
+    data = _community_rpc(supabase, "d40_community_interaction_v1", {
+        "p_actor": int(current_user["user_id"]),
+        "p_post_id": post_id,
+        "p_action": action,
+        # Retain the existing backend date convention for post views.
+        "p_viewed_on": date.today().isoformat() if action == "view" else None,
+    })
+    if data.get("post_id") != str(post_id):
+        raise HTTPException(status_code=503, detail="Invalid community response")
+    if action == "view":
+        row = data.get("post")
+        if (
+            not isinstance(row, dict)
+            or type(row.get("id")) is not int or row["id"] != post_id
+            or type(row.get("user_id")) is not int
+            or not isinstance(row.get("visibility"), str)
+            or row["visibility"] not in ALLOWED_VISIBILITIES
+            or type(row.get("view_count")) is not int or row["view_count"] < 0
+            or type(data.get("liked")) is not bool
+        ):
+            raise HTTPException(status_code=503, detail="Invalid community response")
+        row["_is_liked"] = data["liked"]
+        return row
+    if (
+        data.get("liked") is not (action == "like")
+        or type(data.get("likes_count")) is not int or data["likes_count"] < 0
+    ):
+        raise HTTPException(status_code=503, detail="Invalid community response")
+    return {"liked": data["liked"], "likesCount": data["likes_count"]}
 
 
 @router.get("/people/{user_id}")
@@ -137,7 +173,11 @@ def get_community_profile(
     user_id: int = Path(..., ge=1, le=9223372036854775807),
     current_user=Depends(get_current_user),
     supabase=Depends(get_supabase),
+    response: Response = None,
 ):
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+
     viewer_id = int(current_user["user_id"])
 
     if users_are_blocked(supabase, viewer_id, user_id):
@@ -175,7 +215,11 @@ def list_posts(
     ),
     current_user=Depends(get_current_user),
     supabase=Depends(get_supabase),
+    response: Response = None,
 ):
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+
     if feed not in {"public", "friends", "mine"}:
         raise HTTPException(status_code=400, detail="Invalid feed")
 
@@ -280,7 +324,7 @@ def list_posts(
 @router.post("")
 def create_post(
     body: dict,
-    current_user=Depends(require_premium),  # 프리미엄만
+    current_user=Depends(require_feature("community_post")),  # 프리미엄만
     supabase=Depends(get_supabase),
 ):
 
@@ -296,67 +340,45 @@ def create_post(
             detail="Invalid visibility",
         )
     category = body.get("category")
-    if category not in ALLOWED_CATEGORIES:
+    if not isinstance(category, str) or category not in ALLOWED_CATEGORIES:
         raise HTTPException(status_code=400, detail="Invalid category")
-    title = (body.get("title") or "").strip()
-    content = (body.get("content") or "").strip()
+    title = body.get("title", "")
+    content = body.get("content", "")
+    is_anon = body.get("isAnonymous", False)
+    if not isinstance(title, str):
+        raise HTTPException(status_code=400, detail="Invalid title")
+    if not isinstance(content, str):
+        raise HTTPException(status_code=400, detail="Invalid content")
+    if type(is_anon) is not bool:
+        raise HTTPException(status_code=400, detail="Invalid anonymous setting")
+    title, content = title.strip(), content.strip()
     if not content:
         raise HTTPException(status_code=400, detail="Content required")
     if len(title) > 80:
         raise HTTPException(status_code=400, detail="Title too long")
     if len(content) > 2000:
-        raise HTTPException(status_code=400, detail="Content too long") 
-    
-    data = {
-        "user_id": current_user["user_id"],
-        "category": category,
-        "title": title,
-        "content": content,
-        "is_anon": bool(body.get("isAnonymous", False)),
-        "visibility": visibility,
-        "created_at": datetime.utcnow().isoformat(),
-        "comments_count": 0,
-        "likes_count": 0,
-        "view_count": 0,
-    }
+        raise HTTPException(status_code=400, detail="Content too long")
 
-    res = supabase.table("posts").insert(data).execute()
-    row = (res.data or [None])[0]
-    if not row:
-        raise HTTPException(status_code=500, detail="Insert failed")
-
-    # 게시글 작성 보상: 기존 포인트 시스템 활용
-    try:
-        import logging
-        from datetime import timezone
-
-        event_res = (
-            supabase.table("quest_activity_events")
-            .insert({
-                "user_id": current_user["user_id"],
-                "activity_source": "community_post",
-                "source_id": str(row["id"]),
-                "occurred_at": datetime.now(timezone.utc).isoformat(),
-            })
-            .execute()
-        )
-
-        event = (event_res.data or [None])[0]
-
-        if event:
-            supabase.rpc(
-                "grant_activity_points",
-                {
-                    "p_user_id": current_user["user_id"],
-                    "p_event_id": event["id"],
-                    "p_tz_offset_min": 0,
-                },
-            ).execute()
-
-    except Exception:
-        logging.getLogger(__name__).exception(
-            "Community post point reward failed"
-        )
+    # Post, quest event, and eligible point credit commit together.
+    data = _community_rpc(supabase, "d40_create_community_post_v1", {
+        "p_actor": int(current_user["user_id"]),
+        "p_category": category,
+        "p_title": title,
+        "p_content": content,
+        "p_is_anon": is_anon,
+        "p_visibility": visibility,
+    })
+    row = data.get("post")
+    if (
+        not isinstance(row, dict)
+        or type(row.get("id")) is not int or row["id"] <= 0
+        or row.get("user_id") != int(current_user["user_id"])
+        or row.get("visibility") != visibility
+        or row.get("category") != category
+        or row.get("title") != title or row.get("content") != content
+        or row.get("is_anon") is not is_anon
+    ):
+        raise HTTPException(status_code=503, detail="Invalid community response")
     _attach_author_names(supabase, [row])
     return _post_to_dto(row, current_user, include_content=True)
 
@@ -366,44 +388,12 @@ def get_post_detail(
     post_id: int,
     current_user=Depends(get_current_user),  # 로그인 필수
     supabase=Depends(get_supabase),
+    response: Response = None,
 ):
-    post = require_post_access(
-        supabase,
-        post_id,
-        current_user,
-    )
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
 
-    # viewCount 옵션2: 유저/게시글/하루 1회만 +1
-    today = date.today().isoformat()
-    view_res = (
-        supabase.table("post_views")
-        .select("id")
-        .eq("user_id", current_user["user_id"])
-        .eq("post_id", post_id)
-        .eq("viewed_on", today)
-        .limit(1)
-        .execute()
-    )
-
-    if not (view_res.data or []):
-        supabase.table("post_views").insert({
-            "user_id": current_user["user_id"],
-            "post_id": post_id,
-            "viewed_on": today,
-        }).execute()
-        new_vc = (post.get("view_count") or 0) + 1
-        supabase.table("posts").update({"view_count": new_vc}).eq("id", post_id).execute()
-        post["view_count"] = new_vc
-    # isLiked 단건 조회
-    like_res = (
-        supabase.table("post_likes")
-        .select("post_id")
-        .eq("user_id", current_user["user_id"])
-        .eq("post_id", post_id)
-        .limit(1)
-        .execute()
-    )
-    post["_is_liked"] = bool(like_res.data or [])
+    post = _interaction(supabase, post_id, current_user, "view")
 
     _attach_author_names(supabase, [post])
     _attach_photo_flags(supabase, [post])
@@ -417,38 +407,7 @@ def like_post(
     current_user=Depends(get_current_user),
     supabase=Depends(get_supabase),
 ):
-    # 공개글만
-    require_post_access(
-        supabase,
-        post_id,
-        current_user,
-    )
-
-    # 이미 좋아요면 멱등
-    exist = (
-        supabase.table("post_likes")
-        .select("post_id")
-        .eq("user_id", current_user["user_id"])
-        .eq("post_id", post_id)
-        .limit(1)
-        .execute()
-    )
-    if exist.data:
-        # 카운트도 안전하게 맞춰서 내려주기(프론트가 즉시 반영 가능)
-        lc = _recalc_likes_count(supabase, post_id)
-        return {"liked": True, "likesCount": lc}
-
-    # insert는 경쟁조건/재시도에서 중복 유니크 에러가 날 수 있으니 멱등 처리
-    try:
-        supabase.table("post_likes").insert(
-            {"user_id": current_user["user_id"], "post_id": post_id}
-        ).execute()
-    except APIError as e:
-        if e.code != "23505":
-            raise
-
-    lc = _recalc_likes_count(supabase, post_id)
-    return {"liked": True, "likesCount": lc}
+    return _interaction(supabase, post_id, current_user, "like")
 
 
 # 🔹 DELETE /posts/{id}/like  (로그인만)
@@ -458,26 +417,7 @@ def unlike_post(
     current_user=Depends(get_current_user),
     supabase=Depends(get_supabase),
 ):
-    require_post_access(
-        supabase,
-        post_id,
-        current_user,
-    )
-
-    del_res = (
-        supabase.table("post_likes")
-        .delete()
-        .eq("user_id", current_user["user_id"])
-        .eq("post_id", post_id)
-        .execute()
-    )
-    # 지운 게 없으면 멱등
-    if not (del_res.data or []):
-        lc = _recalc_likes_count(supabase, post_id)
-        return {"liked": False, "likesCount": lc}
-
-    lc = _recalc_likes_count(supabase, post_id)
-    return {"liked": False, "likesCount": lc}
+    return _interaction(supabase, post_id, current_user, "unlike")
 
 
 # 🔹 DELETE /posts/{id}  (작성자만) - 안전하게 soft delete

@@ -1,4 +1,4 @@
-# weavemo-backend-mock/routers/chat.py
+# routers/chat.py
 
 from typing import Literal
 import logging
@@ -36,7 +36,7 @@ def call_chat_rpc(function_name: str, params: dict) -> dict:
             function_name,
             params,
         ).execute()
-    except APIError as error:
+    except Exception as error:
         logger.exception("Chat RPC failed: %s", function_name)
 
         raise HTTPException(
@@ -54,7 +54,9 @@ def call_chat_rpc(function_name: str, params: dict) -> dict:
 
     error_code = data.get("error")
 
-    if error_code:
+    if error_code is not None:
+        if not isinstance(error_code, str) or not error_code:
+            raise HTTPException(status_code=503, detail="Invalid chat response")
         errors = {
            "messaging_restricted": (
                 403,
@@ -148,6 +150,7 @@ def is_valid_id(value: object) -> bool:
         isinstance(value, str)
         and value.isascii()
         and value.isdecimal()
+        and len(value) <= 19
         and 1 <= int(value) <= MAX_BIGINT
     )
 
@@ -328,6 +331,7 @@ def get_chat_unread_count(
         not isinstance(count, str)
         or not count.isascii()
         or not count.isdecimal()
+        or len(count) > 19
     ):
         raise HTTPException(
             status_code=503,

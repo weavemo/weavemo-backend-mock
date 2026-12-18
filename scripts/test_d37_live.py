@@ -1,4 +1,4 @@
-﻿# scripts/test_d37_live.py
+# scripts/test_d37_live.py
 
 import sys
 from pathlib import Path
@@ -60,7 +60,7 @@ def main():
         # Separate client: never replace the service client's session.
         login = create_client(
             settings.SUPABASE_URL,
-            settings.SUPABASE_SERVICE_ROLE_KEY,
+            settings.SUPABASE_PUBLISHABLE_KEY,
             options=ClientOptions(
                 auto_refresh_token=False,
                 persist_session=False,

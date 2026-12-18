@@ -126,6 +126,9 @@ def send_push(
         if 200 <= response.status_code < 300:
             return "accepted", response.status_code
 
+        if response.status_code in (404, 410):
+            return "expired", response.status_code
+
         return "failed", response.status_code
 
     except WebPushException as error:

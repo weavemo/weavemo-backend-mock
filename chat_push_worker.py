@@ -1,4 +1,4 @@
-# weavemo-backend-mock/chat_push_worker.py
+# chat_push_worker.py
 
 import argparse
 import time
@@ -94,6 +94,9 @@ def run_cycle(dry_run: bool) -> int:
                 payload,
             )
 
+            if status == "failed":
+                errors += 1
+
         except Exception as error:
             errors += 1
             print(
@@ -139,6 +142,8 @@ def run_cycle(dry_run: bool) -> int:
                     .eq("id", subscription["id"])
                     .eq("user_id", data["recipient_id"])
                     .eq("endpoint", subscription["endpoint"])
+                    .eq("p256dh", subscription["p256dh"])
+                    .eq("auth", subscription["auth"])
                     .execute()
                 )
 

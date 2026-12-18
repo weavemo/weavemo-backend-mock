@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, Query
 
 from dependencies.auth import get_current_user
+from dependencies.premium import feature_allowed
 from db.database import get_supabase
 from services.weekly_summary_service import build_weekly_summary
 from postgrest.exceptions import APIError
@@ -43,7 +44,7 @@ def get_weekly_summary(
         raise ValueError("Week_start is required")
     supabase = get_supabase()
     user_id = current_user["user_id"]
-    is_premium = current_user.get("plan") == "premium"
+    is_premium = feature_allowed(supabase, user_id, "weekly_detail")
 
     res = (
         supabase.table("weekly_summaries")
@@ -105,7 +106,7 @@ def get_weekly_mood_points(
     from datetime import date, datetime, time, timedelta
     from fastapi import HTTPException
 
-    if current_user.get("plan") != "premium":
+    if not feature_allowed(get_supabase(), current_user["user_id"], "weekly_detail"):
         raise HTTPException(
             status_code=403,
             detail={
