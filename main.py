@@ -189,3 +189,6 @@ app.include_router(world_restoration.router)
 
 from routers import admin_operating
 app.include_router(admin_operating.router)
+
+from routers import moment_frames
+app.include_router(moment_frames.router)
