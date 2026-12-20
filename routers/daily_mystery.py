@@ -3,7 +3,10 @@
 import logging
 from uuid import uuid4
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from typing import Literal
+from datetime import date
+from dependencies.admin import require_admin
 from fastapi.responses import Response
 from db.database import get_supabase
 from dependencies.auth import get_current_user
@@ -88,7 +91,7 @@ def album(user=Depends(get_current_user), db=Depends(get_supabase)):
         batch_size = 500
         while True:
             batch = (db.table("d26_mystery_entries")
-                     .select("id,local_date,prompt_id,completed_at,reflection_note")
+                     .select("id,local_date,prompt_id,completed_at,reflection_note,is_favorite")
                      .eq("user_id", _uid(user)).not_.is_("completed_at", "null")
                      .order("completed_at", desc=True).order("id", desc=True)
                      .range(len(rows), len(rows) + batch_size - 1)
@@ -97,7 +100,7 @@ def album(user=Depends(get_current_user), db=Depends(get_supabase)):
             if len(batch) < batch_size:
                 break
         prompts = (db.table("d26_mystery_prompts")
-                   .select("id,title_ko,title_en,reflection_ko,reflection_en")
+                   .select("id,title_ko,title_en,reflection_ko,reflection_en,album_theme")
                    .execute().data or [])
         lookup = {int(p["id"]): p for p in prompts}
         awards = (db.table("d26_memory_awards")
@@ -147,6 +150,28 @@ def update_reflection(entry_id: int, payload: ReflectionUpdate,
         raise HTTPException(503, "Could not save reflection") from exc
 
 
+class FavoriteUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    favorite: bool = Field(strict=True)
+
+
+@router.patch("/{entry_id}/favorite")
+def update_favorite(entry_id: int, payload: FavoriteUpdate,
+                    user=Depends(get_current_user), db=Depends(get_supabase)):
+    uid = _uid(user)
+    entry = _entry(db, uid, entry_id)
+    if not entry["completed_at"]:
+        raise HTTPException(409, "Complete the photo mission first")
+    try:
+        db.table("d26_mystery_entries").update({
+            "is_favorite": payload.favorite
+        }).eq("id", entry_id).eq("user_id", uid).not_.is_("completed_at", "null").execute()
+        return {"ok": True, "favorite": payload.favorite}
+    except Exception as exc:
+        logger.exception("D45 favorite save failed")
+        raise HTTPException(503, "Could not save favorite") from exc
+
+
 class AlbumDecorationUpdate(BaseModel):
     cover: str = Field(pattern=r"^(classic|storybook|starlight)$")
     frame: str = Field(pattern=r"^(none|memory)$")
@@ -184,3 +209,107 @@ def put_album_decoration(payload: AlbumDecorationUpdate,
     except Exception as exc:
         logger.exception("D26 album decoration save failed")
         raise HTTPException(503, "Could not save album decoration") from exc
+
+
+# D45: server-authoritative hidden object game. Legacy D26 endpoints remain registered.
+class MysteryGameRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tz_offset_min: int = Field(strict=True, ge=-840, le=840)
+    action: Literal["status", "start", "find"]
+    local_date: date | None = None
+    attempt: int | None = Field(default=None, strict=True, ge=1)
+    x: int | None = Field(default=None, strict=True, ge=0, le=10000)
+    y: int | None = Field(default=None, strict=True, ge=0, le=10000)
+
+    @model_validator(mode="after")
+    def check_action(self):
+        guess = (self.attempt, self.x, self.y)
+        if self.action == "find":
+            if self.local_date is None or any(v is None for v in guess):
+                raise ValueError("Incomplete guess")
+        elif any(v is not None for v in guess):
+            raise ValueError("Unexpected guess")
+        elif (self.action == "start") != (self.local_date is not None):
+            raise ValueError("Invalid date binding")
+        return self
+
+
+class MysteryGameSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(strict=True, ge=1, le=2147483646)
+    four_seconds: int = Field(strict=True, ge=30, le=600)
+    five_seconds: int = Field(strict=True, ge=30, le=600)
+    retry_minutes: int = Field(strict=True, ge=30, le=720)
+
+    @model_validator(mode="after")
+    def ordered_times(self):
+        if not self.four_seconds <= self.five_seconds:
+            raise ValueError("Invalid duration order")
+        return self
+
+
+def _game_rpc(db, name, params):
+    try:
+        response = db.rpc(name, params).execute().data
+    except Exception:
+        logger.warning("D45 mystery game RPC unavailable")
+        raise HTTPException(503, "Mystery game unavailable") from None
+    if not isinstance(response, dict) or type(response.get("ok")) is not bool:
+        raise HTTPException(503, "Mystery game response invalid")
+    if not response["ok"]:
+        reason = response.get("reason")
+        if reason == "admin_required":
+            raise HTTPException(403, "Admin access required")
+        if reason == "version_conflict":
+            raise HTTPException(409, "Settings changed")
+        if reason == "invalid_settings":
+            raise HTTPException(422, "Invalid settings")
+        raise HTTPException(503, "Mystery game unavailable")
+    return response
+
+
+@router.post("/game")
+def mystery_game(payload: MysteryGameRequest, response: Response,
+                 user=Depends(get_current_user), db=Depends(get_supabase)):
+    response.headers["Cache-Control"] = "private, no-store"
+    result = _game_rpc(db, "d45_mystery_play_v2", {
+        "p_user_id": _uid(user), "p_tz_offset_min": payload.tz_offset_min,
+        "p_action": payload.action,
+        "p_local_date": payload.local_date.isoformat() if payload.local_date else None,
+        "p_attempt": payload.attempt, "p_x": payload.x, "p_y": payload.y,
+    })
+    allowed = {"ok","enabled","phase","server_now","mission","local_date",
+               "attempt","seconds","retry_minutes","deadline","retry_at","image_path","targets","found",
+               "wrong_seconds","penalty_applied"}
+    targets = result.get("targets", [])
+    if (set(result) - allowed or not isinstance(targets, list)
+        or any(not isinstance(t, dict) or set(t) != {"id", "ko", "en"} for t in targets)):
+        raise HTTPException(503, "Mystery game response invalid")
+    if any(type(result.get(k, 0)) is not int or result.get(k, 0) not in (0, 5, 10)
+           for k in ("wrong_seconds", "penalty_applied")):
+        raise HTTPException(503, "Mystery game response invalid")
+    if result.get("penalty_applied", 0) not in (0, result.get("wrong_seconds", 0)):
+        raise HTTPException(503, "Mystery game response invalid")
+    mission = result.get("mission")
+    mission_keys = {"id", "local_date", "title_ko", "title_en", "instruction_ko", "instruction_en",
+                    "reflection_ko", "reflection_en", "reward_tokens", "completed", "has_photo"}
+    if mission is not None and (not isinstance(mission, dict) or set(mission) != mission_keys):
+        raise HTTPException(503, "Mystery game response invalid")
+    return result
+
+
+@router.get("/admin/game")
+def read_mystery_game_settings(response: Response, user=Depends(require_admin), db=Depends(get_supabase)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return _game_rpc(db, "d45_mystery_admin_read_v1", {"p_admin_id": _uid(user)})
+
+
+@router.put("/admin/game")
+def save_mystery_game_settings(payload: MysteryGameSettings, response: Response,
+                                user=Depends(require_admin), db=Depends(get_supabase)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return _game_rpc(db, "d45_mystery_admin_save_v1", {
+        "p_admin_id": _uid(user), "p_expected": payload.version,
+        "p_four": payload.four_seconds,
+        "p_five": payload.five_seconds, "p_retry": payload.retry_minutes,
+    })
