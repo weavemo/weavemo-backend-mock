@@ -192,3 +192,6 @@ app.include_router(admin_operating.router)
 
 from routers import moment_frames
 app.include_router(moment_frames.router)
+
+from routers import product_analytics
+app.include_router(product_analytics.router)
