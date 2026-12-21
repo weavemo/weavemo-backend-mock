@@ -1,4 +1,4 @@
-# weavemo-backend/schemas/mood.py
+# schemas/mood.py
 
 from enum import Enum
 from typing import List, Optional, Literal
@@ -15,6 +15,27 @@ MoodTriggerCode = Literal[
 class MoodEmotionInput(BaseModel):
     code: str = Field(min_length=1)
     intensity: int = Field(strict=True, ge=1, le=5)
+
+class DeepReflectionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    slot: int = Field(strict=True, ge=1, le=2)
+    questionKey: str = Field(min_length=1, max_length=64)
+    answer: str = Field(min_length=1, max_length=200)
+
+
+class MoodReflectionItem(BaseModel):
+    moodId: int
+    slot: Literal[1, 2]
+    questionKey: str
+    questionVersion: int = Field(ge=1)
+    answer: str
+    recordedAt: str
+
+
+class MoodReflectionResponse(BaseModel):
+    items: List[MoodReflectionItem]
+    totalCount: int = Field(ge=0)
+
 
 class MoodInput(BaseModel):
     mainValence: int = Field(
@@ -33,6 +54,7 @@ class MoodInput(BaseModel):
     emotions: Optional[List[MoodEmotionInput]] = None
     triggerTypes: Optional[List[MoodTriggerCode]] = None
     triggerOtherText: Optional[str] = Field(default=None, max_length=200)
+    reflectionAnswers: Optional[List[DeepReflectionInput]] = Field(default=None, max_length=2)
     reflectionQuestionKey: Optional[str] = Field(default=None, max_length=64)
     reflectionAnswer: Optional[str] = Field(default=None, max_length=200)
     note: Optional[str] = Field(
@@ -172,7 +194,34 @@ class MoodPeriodComparison(BaseModel):
     active_days_delta: int = 0
 
 
+class Last7DaysFactor(BaseModel):
+    code: str
+    with_count: int
+    without_count: int
+    with_days: int
+    without_days: int
+    with_mood: Optional[float] = None
+    without_mood: Optional[float] = None
+    with_min: int
+    with_max: int
+
+
+class Last7DaysEvidence(BaseModel):
+    start_date: str
+    end_date: str
+    tz_offset_min: int
+    current_count: int
+    previous_loaded: bool
+    previous_days: int
+    previous_count: int
+    previous_mood: Optional[float] = None
+    previous_energy: Optional[float] = None
+    previous_positive_ratio: Optional[float] = None
+    factors: List[Last7DaysFactor] = Field(default_factory=list)
+
+
 class MoodPeriodInsights(BaseModel):
+    last7_days: Optional[Last7DaysEvidence] = Field(default=None, exclude_if=lambda value: value is None)
     checkin_count: int = 0
     active_days: int = 0
     note_count: int = 0
@@ -301,10 +350,22 @@ class MoodEvidenceInsight(BaseModel):
 
 
 # 상세 분석 결과
+class MoodDailyCheckin(BaseModel):
+    mood_id: int
+    recorded_at: Optional[str] = None
+    main_valence: int
+    energy: int
+    emotion_codes: List[str] = Field(default_factory=list)
+    trigger_codes: List[str] = Field(default_factory=list)
+
+
 class MoodDetailedInsights(BaseModel):
     version: int = 1
 
     observation: MoodObservation
+
+    # Only populated for today; older clients may ignore this additive field.
+    daily_checkins: List[MoodDailyCheckin] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     emotions: List[MoodEmotionDetail] = Field(
         default_factory=list

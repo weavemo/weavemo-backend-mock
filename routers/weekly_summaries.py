@@ -1,3 +1,4 @@
+# routers/weekly_summaries.py
 from fastapi import APIRouter, Depends, Query
 
 from dependencies.auth import get_current_user
@@ -155,3 +156,37 @@ def get_weekly_mood_points(
             for row in (response.data or [])
         ],
     }
+
+
+# W11: a fresh, private calendar report. The legacy summary and points APIs
+# remain unchanged for callers that depend on their existing contract.
+from datetime import date as CalendarDate
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from fastapi import HTTPException
+from fastapi.responses import JSONResponse
+from services.calendar_week_report import read_calendar_week
+
+
+@router.get("/weekly-summaries/report")
+def get_calendar_week_report(
+    week_start: CalendarDate = Query(...),
+    time_zone: str = Query(..., min_length=1, max_length=100),
+    current_user=Depends(get_current_user),
+    supabase=Depends(get_supabase),
+):
+    try:
+        zone = ZoneInfo(time_zone)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise HTTPException(422, "Invalid time zone") from None
+    user_id = current_user["user_id"]
+    premium = feature_allowed(supabase, user_id, "weekly_detail")
+    try:
+        report = read_calendar_week(supabase, user_id, week_start, zone, premium)
+    except ValueError as exc:
+        if str(exc) == "invalid_week":
+            raise HTTPException(422, "Invalid calendar week") from None
+        raise HTTPException(503, "Could not load calendar report") from None
+    except Exception:
+        # No private answers or data payloads in error logs.
+        raise HTTPException(503, "Could not load calendar report") from None
+    return JSONResponse(report, headers={"Cache-Control": "private, no-store"})

@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from typing import List, Dict, Any
 
+from services.last7_days import build_last7_days
 from services.mood_detail_service import (
     build_mood_details,
     build_personal_baseline,
@@ -762,6 +763,7 @@ def get_mood_analysis(
     # 오늘 분석에는 기간 분석을 넣지 않는다.
     # 7일 또는 30일 분석에서 허용된 경우에만 기간 분석을 생성한다.
     period_insights = None
+    previous_loaded = False
 
     if include_period_insights and period_days is not None:
         previous_end_utc = start_utc
@@ -791,6 +793,7 @@ def get_mood_analysis(
                 .execute()
             )
 
+            previous_loaded = previous_res is not None and getattr(previous_res, "data", None) is not None
             previous_moods = (
                 previous_res.data
                 if previous_res
@@ -824,7 +827,7 @@ def get_mood_analysis(
             todayMood=None,
             todayMoodNotes=[],
             periodInsights=(
-                MoodPeriodInsights()
+                MoodPeriodInsights(last7_days=build_last7_days([], previous_moods, [], local_today, tz_offset_min, previous_loaded) if range_key == "7d" else None)
                 if include_period_insights
                 and period_days is not None
                 else None
@@ -890,6 +893,11 @@ def get_mood_analysis(
         .in_("mood_id", mood_ids)
         .execute()
     )
+
+    if range_key == "7d" and period_insights is not None:
+        period_insights.last7_days = build_last7_days(
+            moods, previous_moods, trigger_res.data or [], local_today, tz_offset_min, previous_loaded
+        )
 
     # 감정 강도, 감정 조합, 영향 요인 및 오늘의 변화를 계산한다.
     detailed_insights = build_mood_details(

@@ -1,4 +1,4 @@
-# weavemo-backend-mock/routers/mood.py
+# routers/mood.py
 
 
 
@@ -7,8 +7,8 @@ from services.analysis_feedback import (
     build_feedback_context,
     verify_feedback_token,
 )
-from datetime import datetime, timezone
-from typing import List, Optional, Dict, Any
+from datetime import date, datetime, timezone
+from typing import List, Optional, Dict, Any, Literal
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from fastapi import APIRouter, Depends, HTTPException, Query, Header, status
@@ -18,12 +18,14 @@ from dependencies.auth import get_current_user
 from dependencies.premium import feature_allowed
 from schemas.mood import (
     MoodInput,
+    MoodReflectionResponse,
     MoodResult,
     MoodAnalysisResponse,
     AnalysisFeedbackLookup,
     AnalysisFeedbackInput,
     AnalysisFeedbackResponse,
 )
+from services.deep_reflection import validate_deep_reflections, reflection_window
 from services.mood_service import get_mood_analysis
 
 router = APIRouter()
@@ -69,26 +71,40 @@ def submit_mood(
 
     today = datetime.now(timezone.utc).date().isoformat()
 
+    if payload.reflectionAnswers is not None and (
+        payload.reflectionQuestionKey is not None or payload.reflectionAnswer is not None
+    ):
+        raise HTTPException(status_code=400, detail="invalid_deep_reflections")
     try:
-        result = supabase.rpc(
-            "save_mood_entry_with_reflection",
-            {
-                "p_user_id": current_user["user_id"],
-                "p_main_valence": payload.mainValence,
-                "p_energy": payload.energy,
-                "p_note": payload.note,
-                "p_trigger_type": payload.triggerType,
-                "p_emotions": emotions,
-                "p_trigger_types": trigger_types,
-                "p_other_text": other_text,
-                "p_question_key": payload.reflectionQuestionKey,
-                "p_answer": payload.reflectionAnswer,
-            },
-        ).execute()
+        reflections = validate_deep_reflections(payload.reflectionAnswers or [])
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail="invalid_deep_reflections") from error
+
+    args = {
+        "p_user_id": current_user["user_id"],
+        "p_main_valence": payload.mainValence,
+        "p_energy": payload.energy,
+        "p_note": payload.note,
+        "p_trigger_type": payload.triggerType,
+        "p_emotions": emotions,
+        "p_trigger_types": trigger_types,
+        "p_other_text": other_text,
+    }
+    try:
+        if reflections:
+            result = supabase.rpc(
+                "d46_save_mood_with_reflections_v1", {**args, "p_reflections": reflections}
+            ).execute()
+        else:
+            result = supabase.rpc(
+                "save_mood_entry_with_reflection",
+                {**args, "p_question_key": payload.reflectionQuestionKey, "p_answer": payload.reflectionAnswer},
+            ).execute()
     except APIError as error:
         if error.code == "P0001" and error.message in {
             "invalid_reflection_question",
             "invalid_reflection_answer",
+            "invalid_deep_reflections",
         }:
             raise HTTPException(status_code=400, detail=error.message) from error
         if error.code == "P0001" and error.message == "invalid_mood_emotion":
@@ -107,6 +123,33 @@ def submit_mood(
         note=payload.note,
         tagIds=tag_codes,
     )
+
+@router.get("/reflection-insights", response_model=MoodReflectionResponse)
+def get_reflection_insights(
+    scope: Literal["today", "week"] = Query("today"),
+    week_start: Optional[date] = Query(None),
+    tz_offset_min: int = Header(0, convert_underscores=False, ge=-840, le=840),
+    supabase=Depends(get_supabase),
+    current_user=Depends(get_current_user),
+):
+    try:
+        start, end = reflection_window(scope, week_start, tz_offset_min)
+    except (ValueError, OverflowError) as error:
+        raise HTTPException(status_code=400, detail="invalid_reflection_period") from error
+    try:
+        result = supabase.rpc("d46_read_mood_reflections_v1", {
+            "p_user_id": current_user["user_id"],
+            "p_start_utc": start,
+            "p_end_utc": end,
+        }).execute()
+        response = MoodReflectionResponse.model_validate(result.data)
+        if response.totalCount < len(response.items):
+            raise ValueError("invalid_response")
+        return JSONResponse(content=jsonable_encoder(response), headers={"Cache-Control": "private, no-store"})
+    except Exception:
+        # Never log private answers or the RPC payload.
+        raise HTTPException(status_code=503, detail="Could not load reflections") from None
+
 
 # --------------------------------------
 # Latest mood for adventure compass
@@ -420,3 +463,32 @@ def save_analysis_feedback(
         reportKey=claims["report_key"],
         rating=result.data[0]["rating"],
     )
+
+
+# W12: calendar month report. Preserve the rolling /analysis?range=30d API.
+@router.get("/calendar-month")
+def get_calendar_month_report(
+    month_start: date = Query(...),
+    time_zone: str = Query(..., min_length=1, max_length=100),
+    current_user=Depends(get_current_user),
+    supabase=Depends(get_supabase),
+):
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    from services.calendar_month_report import read_calendar_month
+
+    user_id = current_user["user_id"]
+    if not feature_allowed(supabase, user_id, "analysis_30day"):
+        raise HTTPException(403, detail={"code": "SUBSCRIPTION_REQUIRED", "feature": "monthly_analysis"})
+    try:
+        zone = ZoneInfo(time_zone)
+    except (ValueError, ZoneInfoNotFoundError):
+        raise HTTPException(422, "Invalid time zone") from None
+    try:
+        result = read_calendar_month(supabase, user_id, month_start, zone)
+    except ValueError as exc:
+        if str(exc) == "invalid_month":
+            raise HTTPException(422, "Invalid calendar month") from None
+        raise HTTPException(503, "Could not load calendar report") from None
+    except Exception:
+        raise HTTPException(503, "Could not load calendar report") from None
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})

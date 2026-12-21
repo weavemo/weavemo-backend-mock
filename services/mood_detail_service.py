@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from itertools import combinations
 from schemas.mood import (
     MoodDetailedInsights,
+    MoodDailyCheckin,
     MoodEmotionDetail,
     MoodEmotionPair,
     MoodEvidenceInsight,
@@ -245,8 +246,21 @@ def build_mood_details(
             )
         )
 
+    daily_checkins = [
+        MoodDailyCheckin(
+            mood_id=int(mood["id"]),
+            recorded_at=mood.get("recorded_at"),
+            main_valence=mood["main_valence"],
+            energy=mood["energy"],
+            emotion_codes=sorted(emotions_by_mood.get(int(mood["id"]), {})),
+            trigger_codes=sorted(triggers_by_mood.get(int(mood["id"]), set())),
+        )
+        for mood in moods
+    ] if range_key == "today" else []
+
     return MoodDetailedInsights(
         observation=observation,
+        daily_checkins=daily_checkins,
         emotions=emotions,
         emotion_pairs=emotion_pairs,
         triggers=triggers,
